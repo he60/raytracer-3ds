@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include "engine.h"
 #include "forest.h"
+#include "sound.h"
 
 extern "C" { u32 __stacksize__ = 64 * 1024; } // the main thread traces too
 
@@ -141,14 +142,91 @@ void testWalk(FILE* log) {
     fprintf(log, "walk: Fast %.2f ms, Balanced %.2f, Sharp %.2f on average\n", sums[1], sums[2], sums[3]);
 }
 
-// AUTOTEST=1 makes pictures and compares the qualities, AUTOTEST=2 walks around. They can run together.
+struct Wav { // 16 bits
+    FILE* file;
+    uint32_t bytes = 0;
+    Wav(const char* path, int channels, int rate) : file(fopen(path, "wb")) {
+        uint32_t head[11] = {0x46464952, 0, 0x45564157, 0x20746D66, 16, 1u | channels << 16, (uint32_t)rate,
+                             (uint32_t)rate * channels * 2, channels * 2u | 16 << 16, 0x61746164, 0};
+        if (file) fwrite(head, 1, sizeof head, file);
+    }
+    void add(const int16_t* data, int count) { if (file) bytes += fwrite(data, 1, count * 2, file); }
+    ~Wav() {
+        if (!file) return;
+        uint32_t all = bytes + 36;
+        fseek(file, 4, SEEK_SET); fwrite(&all, 4, 1, file);
+        fseek(file, 40, SEEK_SET); fwrite(&bytes, 4, 1, file);
+        fclose(file);
+    }
+};
+
+// Saves each sound, and what a walk through the seasons sounds like.
+void testSound(FILE* log) {
+    u64 begin = svcGetSystemTick();
+    bool made = soundInit();
+    fprintf(log, "%s: sounds made in %.0f ms\n", made ? "ok" : "FAIL", (float)((svcGetSystemTick() - begin) / CPU_TICKS_PER_MSEC));
+    char path[64];
+    const int16_t* data;
+    float rate;
+    const char* name;
+    for (int i = 0; int count = soundSample(i, data, rate, name); i++) {
+        snprintf(path, sizeof path, "sdmc:/ray-forest/sound-%s.wav", name);
+        Wav(path, 1, (int)rate).add(data, count);
+        double power = 0;
+        for (int n = 0; n < count; n++) power += (double)data[n] * data[n];
+        float average = (float)sqrt(power / count) * 100 / 32767;
+        fprintf(log, "%s: %s %.1f s, average %.1f%%\n", average > 1 ? "ok" : "FAIL", name, count / rate, average);
+    }
+    const struct { const char* name; int season; float from, to; int seconds; } parts[] = {
+        {"autumn dawn", 0, 0, 0.3f, 20}, {"summer noon", 1, 0.9f, 1.2f, 20}, {"summer dusk and night", 1, 2.2f, 3.2f, 25}, {"winter noon", 2, 0.9f, 1.1f, 15}};
+    constexpr int kFps = 25, kOut = 32000, kFrames = kOut / kFps;
+    static int16_t mix[kFrames * 2];
+    Wav walkWav("sdmc:/ray-forest/sound-walk.wav", 2, kOut);
+    float x = 4, z = riverCenter(x) + kPathOffset, yaw = -1.45f, pitch = 0, time = 0, steps = 0, dt = 1.0f / kFps, work = 0, longest = 0;
+    int frames = 0;
+    for (const auto& part : parts) {
+        forest.season = kSeasons[part.season];
+        int loudest = 0, clipped = 0;
+        double power = 0;
+        for (int i = 0; i < part.seconds * kFps; i++) {
+            setLight(part.from + (part.to - part.from) * i / (part.seconds * kFps));
+            moveForest(time += dt);
+            if (i % 250 > 100) { stroll(x, z, yaw, pitch, time, dt); walk(x, z); steps += dt * 1.1f; }
+            begin = svcGetSystemTick();
+            soundUpdate(x, z, yaw, steps, dt);
+            float ms = (float)((svcGetSystemTick() - begin) / CPU_TICKS_PER_MSEC);
+            work += ms; longest = fmaxf(longest, ms); frames++;
+            soundMix(mix, kFrames, kOut);
+            for (int16_t v : mix) { loudest = abs(v) > loudest ? abs(v) : loudest; clipped += abs(v) >= 32767; power += (double)v * v; }
+            walkWav.add(mix, kFrames * 2);
+        }
+        fprintf(log, "%s: %s, loudest %d%%, average %.1f%%, %d clipped\n", clipped ? "FAIL" : "ok", part.name, loudest * 100 / 32767,
+                sqrt(power / (part.seconds * (double)kOut * 2)) * 100 / 32767, clipped);
+    }
+    for (int piece = 0; soundPiece(piece); piece++) {
+        snprintf(path, sizeof path, "sdmc:/ray-forest/sound-music-%d.wav", piece + 1);
+        Wav wav(path, 2, kOut);
+        int loudest = 0, blocks = 0;
+        for (int after = 0; after < 5 * kFps; blocks++) {
+            if (!soundPlaying()) after++;
+            soundMix(mix, kFrames, kOut);
+            for (int16_t v : mix) loudest = abs(v) > loudest ? abs(v) : loudest;
+            wav.add(mix, kFrames * 2);
+        }
+        fprintf(log, "%s: music %d, %d s, loudest %d%%\n", loudest < 32767 ? "ok" : "FAIL", piece + 1, blocks / kFps, loudest * 100 / 32767);
+    }
+    fprintf(log, "sound takes %.3f ms per frame, %.3f at worst\n", work / frames, longest);
+    soundExit();
+}
+
+// AUTOTEST=1 makes pictures and compares the qualities, 2 walks around, 3 saves the sounds. They can run together.
 void autotest() {
     mkdir("sdmc:/ray-forest", 0777);
-    FILE* log = fopen(AUTOTEST == 2 ? "sdmc:/ray-forest/walk.txt" : "sdmc:/ray-forest/log.txt", "w");
+    FILE* log = fopen(AUTOTEST == 2 ? "sdmc:/ray-forest/walk.txt" : AUTOTEST == 3 ? "sdmc:/ray-forest/sound.txt" : "sdmc:/ray-forest/log.txt", "w");
     if (!log) return;
     fprintf(log, "cores used: %d, system core at %d%%, %d things\n", workerCount, systemShare, forest.count);
     frame.buffers[0] = image[0]; frame.buffers[1] = image[1];
-    if (AUTOTEST == 2) testWalk(log); else testPictures(log);
+    if (AUTOTEST == 2) testWalk(log); else if (AUTOTEST == 3) testSound(log); else testPictures(log);
     fprintf(log, "%s: every list was long enough (%d dropped)\n", forest.dropped ? "FAIL" : "ok", forest.dropped);
     fprintf(log, "done\n");
     fclose(log);
@@ -198,26 +276,101 @@ const char* timeName(float clock) {
     return names[(int)(clock * 2 + 0.5f) & 7];
 }
 
+// The volumes, on the touch screen. They are kept on the SD card.
+struct SoundPage {
+    static constexpr int kFirstRow = 4, kRows = 5, kButtonRow = 24; // text rows are 8 points high, from 1
+    bool open = false, touching = false;
+    int grabbed = -1;
+
+    static const char* path() { return "sdmc:/3ds/ray-forest.txt"; }
+    void load() {
+        FILE* file = fopen(path(), "r");
+        if (!file) return;
+        for (int& level : soundLevels) {
+            int value;
+            if (fscanf(file, "%d", &value) != 1) break;
+            if (value >= 0 && value <= 10) level = value;
+        }
+        fclose(file);
+    }
+    void save() {
+        mkdir("sdmc:/3ds", 0777);
+        FILE* file = fopen(path(), "w");
+        if (!file) return;
+        for (int level : soundLevels) fprintf(file, "%d\n", level);
+        fclose(file);
+    }
+    static void button(const char* text) {
+        for (int i = 0; i < 3; i++) printf("\x1b[%d;8H\x1b[7m%-26s\x1b[0m", kButtonRow + i, i == 1 ? text : "");
+    }
+    void drawLevel(int group) {
+        static const char* const names[kSoundGroupCount] = {"Wind and steps", "River", "Birds and night animals", "Music"};
+        int row = kFirstRow + group * kRows, level = soundLevels[group];
+        if (level) printf("\x1b[%d;3H%s  %d\x1b[K", row, names[group], level);
+        else printf("\x1b[%d;3H%s  off\x1b[K", row, names[group]);
+        for (int line = 1; line <= 2; line++) {
+            printf("\x1b[%d;3H", row + line);
+            for (int i = 0; i < 10; i++) printf(i < level ? "\x1b[42m  \x1b[0m " : "-- ");
+        }
+    }
+    void draw() {
+        printf("\x1b[2J\x1b[1;1H\x1b[32mSOUND\x1b[0m  slide to change, 7 is normal");
+        for (int i = 0; i < kSoundGroupCount; i++) drawLevel(i);
+        button("          BACK");
+    }
+    // True while the touch belongs to this page and not to looking around. "changed": opened or closed.
+    bool update(u32 down, u32 held, const touchPosition& touch, bool& changed) {
+        changed = false;
+        if (!(held & KEY_TOUCH)) { touching = false; grabbed = -1; return false; }
+        int row = touch.py / 8 + 1;
+        if (down & KEY_TOUCH) {
+            bool onButton = row >= kButtonRow && row < kButtonRow + 3 && touch.px >= 56 && touch.px < 264;
+            touching = open || onButton;
+            if (onButton) {
+                open = !open;
+                changed = true;
+                if (!open) save();
+            } else if (open && row >= kFirstRow && row < kFirstRow + kRows * kSoundGroupCount) {
+                grabbed = (row - kFirstRow) / kRows;
+            }
+        }
+        if (grabbed >= 0) {
+            int level = touch.px < 16 ? 0 : (touch.px - 16) / 24 + 1;
+            if (level > 10) level = 10;
+            if (level != soundLevels[grabbed]) { soundLevels[grabbed] = level; drawLevel(grabbed); }
+        }
+        return touching;
+    }
+};
+
 void explore(bool isNew) {
     int season = 0, choice = -1 /* automatic */, quality = isNew ? 2 : 0, slow = 0, quick = 0, shown = 0;
     bool showRays = false, strolling = true, wasStereo = false;
     float x = 4, z = riverCenter(x) + kPathOffset, yaw = -1.45f, pitch = -0.05f;
     float time = 0, clock = 0, litClock = 0, steps = 0, sumMs = 0, sumFrame = 0;
     touchPosition last = {0, 0};
+    SoundPage page;
+    page.load();
+    bool sound = soundInit();
     bool stick = isNew && R_SUCCEEDED(irrstInit());
-    printf("\x1b[2J");
-    printf("\x1b[1;1H\x1b[32mRAY FOREST\x1b[0m  %s 3DS, %d cores (%d%%)", isNew ? "New" : "Old", workerCount, systemShare);
-    printf("\x1b[14;1HCircle Pad       walk");
-    printf("\x1b[15;1HTouch, D-Pad%s  look around", isNew ? ", C" : "   ");
-    printf("\x1b[16;1HL / R            time back / forward");
-    printf("\x1b[17;1HA                next season");
-    printf("\x1b[18;1HB                automatic walk on / off");
-    printf("\x1b[19;1HX                quality");
-    printf("\x1b[20;1HY                show the rays");
-    printf("\x1b[21;1HSELECT           gyro on / off");
-    if (isNew) printf("\x1b[23;1HZL / ZR          paler / stronger colors");
-    printf("\x1b[22;1H3D slider        depth (off = faster)");
-    printf("\x1b[28;1HSTART            exit");
+    auto drawMenu = [&] {
+        printf("\x1b[2J");
+        printf("\x1b[1;1H\x1b[32mRAY FOREST\x1b[0m  %s 3DS, %d cores (%d%%)", isNew ? "New" : "Old", workerCount, systemShare);
+        printf("\x1b[14;1HCircle Pad       walk");
+        printf("\x1b[15;1HTouch, D-Pad%s  look around", isNew ? ", C" : "   ");
+        printf("\x1b[16;1HL / R            time back / forward");
+        printf("\x1b[17;1HA                next season");
+        printf("\x1b[18;1HB                automatic walk on / off");
+        printf("\x1b[19;1HX                quality");
+        printf("\x1b[20;1HY                show the rays");
+        printf("\x1b[21;1HSELECT           gyro on / off");
+        if (isNew) printf("\x1b[23;1HZL / ZR          paler / stronger colors");
+        printf("\x1b[22;1H3D slider        depth (off = faster)");
+        if (sound) SoundPage::button("      SOUND SETTINGS");
+        else printf("\x1b[25;1HNo sound: /3ds/dspfirm.cdc is missing");
+        printf("\x1b[28;1HSTART            exit");
+    };
+    drawMenu();
     setLight(clock);
     moveForest(time);
     traceAllShafts();
@@ -256,7 +409,9 @@ void explore(bool isNew) {
         pitch -= tilt * dt * 1.2f;
         touchPosition touch;
         hidTouchRead(&touch);
-        if ((held & KEY_TOUCH) && !(down & KEY_TOUCH)) {
+        bool changed = false, onPage = sound && page.update(down, held, touch, changed);
+        if (changed) { if (page.open) page.draw(); else drawMenu(); }
+        if (!onPage && (held & KEY_TOUCH) && !(down & KEY_TOUCH)) {
             yaw -= (touch.px - last.px) * 0.008f;
             pitch += (touch.py - last.py) * 0.006f;
         }
@@ -264,7 +419,7 @@ void explore(bool isNew) {
         if (gyro.on) gyro.turn(yaw, pitch, dt);
         if (abs(pad.dx) > 20) walkX = pad.dx / 150.0f;
         if (abs(pad.dy) > 20) walkZ = pad.dy / 150.0f;
-        if (walkX || walkZ || turn || tilt || (held & KEY_TOUCH)) strolling = false;
+        if (walkX || walkZ || turn || tilt || (!onPage && (held & KEY_TOUCH))) strolling = false;
 
         time += dt;
         if (held & KEY_R) clock += dt * 0.35f;
@@ -281,6 +436,7 @@ void explore(bool isNew) {
             steps += sqrtf(walkX * walkX + walkZ * walkZ) * speed;
         }
         walk(x, z);
+        soundUpdate(x, z, yaw, steps, dt);
         yaw = fmodf(yaw, 6.2831853f);
         pitch = fminf(fmaxf(pitch, -1.1f), 0.9f);
 
@@ -315,19 +471,23 @@ void explore(bool isNew) {
         if (++shown == 15) {
             uint32_t rays, pixels;
             countRays(rays, pixels);
-            printf("\x1b[3;1HSeason       %s\x1b[K", forest.season.name);
-            printf("\x1b[4;1HTime         %s\x1b[K", timeName(clock));
-            printf("\x1b[5;1HQuality      %s%s\x1b[K", kQualityNames[quality], choice < 0 ? " (auto)" : "");
-            printf("\x1b[6;1HWalk         %s%s\x1b[K", strolling ? "automatic" : "free", gyro.on ? ", gyro" : "");
-            printf("\x1b[7;1HColors       %d%%\x1b[K", (int)(forest.saturation * 100 + 0.5f));
-            printf("\x1b[8;1H\x1b[33mSpeed        %.1f FPS\x1b[0m\x1b[K", 1000 * shown / sumFrame);
-            printf("\x1b[9;1HTracing      %.1f ms per frame\x1b[K", sumMs / shown);
-            printf("\x1b[10;1HRays         %.2f million per second\x1b[K", rays / ms / 1000);
-            printf("\x1b[11;1HTraced       %.0f%% of pixels\x1b[K",
-                   pixels * 100.0f / (kWidth * kHeight * (stereo ? 2 : 1)));
+            if (!page.open) {
+                printf("\x1b[3;1HSeason       %s\x1b[K", forest.season.name);
+                printf("\x1b[4;1HTime         %s\x1b[K", timeName(clock));
+                printf("\x1b[5;1HQuality      %s%s\x1b[K", kQualityNames[quality], choice < 0 ? " (auto)" : "");
+                printf("\x1b[6;1HWalk         %s%s\x1b[K", strolling ? "automatic" : "free", gyro.on ? ", gyro" : "");
+                printf("\x1b[7;1HColors       %d%%\x1b[K", (int)(forest.saturation * 100 + 0.5f));
+                printf("\x1b[8;1H\x1b[33mSpeed        %.1f FPS\x1b[0m\x1b[K", 1000 * shown / sumFrame);
+                printf("\x1b[9;1HTracing      %.1f ms per frame\x1b[K", sumMs / shown);
+                printf("\x1b[10;1HRays         %.2f million per second\x1b[K", rays / ms / 1000);
+                printf("\x1b[11;1HTraced       %.0f%% of pixels\x1b[K",
+                       pixels * 100.0f / (kWidth * kHeight * (stereo ? 2 : 1)));
+            }
             shown = 0; sumMs = sumFrame = 0;
         }
     }
+    if (page.open) page.save();
+    soundExit();
     gyro.set(false);
     if (stick) irrstExit();
 }

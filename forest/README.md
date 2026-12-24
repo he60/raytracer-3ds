@@ -20,6 +20,16 @@ It is meant for the New 3DS; it should start on an old one, but slowly.
 | 3D slider | Depth; off is faster |
 | START | Exit |
 
+## Sound
+
+Wind, the river, birds, crickets, an owl, your steps,
+and music: three pieces for piano, flute and strings, written for this forest. The sounds change with the season, the time of day and
+the place: turn your head and they stay where they are. The console needs its own sound program in
+`/3ds/dspfirm.cdc`, as for most homebrew with sound; without it the forest is silent.
+
+Touch "Sound settings" to set the volume of the wind and steps, the river, the animals and the music.
+The volumes are kept in `/3ds/ray-forest.txt`.
+
 ## How it works
 
 - **Trees** are exact cones and spheres, not triangles. The edges of branches and the gaps between
@@ -36,9 +46,11 @@ It is meant for the New 3DS; it should start on an old one, but slowly.
 - **Sunbeams:** a map of where the sun gets through is traced a few rows per frame. The haze along
   each ray adds up the light from it.
 - **Fireflies, leaves, snow and stars** are drawn last, each with one ray to see if a tree hides it.
+- **Sounds** are made by the program at the start, without recordings. The sound chip plays and mixes them,
+  so the processor stays free for the rays.
 
 `source/forest.cpp` grows the forest and sets the light, `source/render.cpp` is the ray tracer,
-`source/sparks.cpp` has the small lights, and `source/main.cpp` the program. Threads and screen come
+`source/sparks.cpp` has the small lights, `source/sound.cpp` the sounds, and `source/main.cpp` the program. Threads and screen come
 from `../source/engine.cpp`.
 
 ## Build and test
@@ -49,8 +61,10 @@ Run these from this folder (devkitPro is needed):
 /c/devkitPro/msys2/usr/bin/bash -lc "make -C '$PWD'"
 /c/devkitPro/msys2/usr/bin/bash -lc "make -C '$PWD' AUTOTEST=1"
 /c/devkitPro/msys2/usr/bin/bash -lc "make -C '$PWD' AUTOTEST=2"
+/c/devkitPro/msys2/usr/bin/bash -lc "make -C '$PWD' AUTOTEST=3"
 tests/run-emulator.sh out
 ```
 
-The first makes `ray-forest.3dsx`; copy it to `/3ds/` on the SD card. On a New 3DS, the
+The first makes `ray-forest.3dsx`; copy it to `/3ds/` on the SD card. The tests save
+pictures, timings and the sounds as WAV files. On a New 3DS, the
 emulator's timings were close to the real speed (Balanced and Sharp, measured on 2026-12-24).
