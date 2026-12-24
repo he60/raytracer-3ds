@@ -1,0 +1,8 @@
+/build/
+/build-autotest/
+/build-depth/
+*.3dsx
+*.elf
+*.smdh
+*.map
+/out/
