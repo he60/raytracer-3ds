@@ -58,3 +58,11 @@ tests/run-emulator.sh out
 The first makes `raytracer.3dsx`; copy it to `/3ds/` on the SD card. The test saves images of each
 scene and compares each quality level with the fully traced picture. Emulator timings only help
 to compare versions: they do not predict the speed of a real console.
+
+## License
+
+Copyright (C) 2026 he60
+
+This project is free software: you can use, change and share it under the terms of the
+[GNU General Public License](LICENSE), version 3 or, at your option, any later version. If you share a
+program based on it, share its source code under the same license too. It comes without any warranty.
