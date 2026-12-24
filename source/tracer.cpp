@@ -1,23 +1,14 @@
 #include "tracer.h"
-#include <math.h>
+#include "room.h"
+#include "shading.h"
 #include <string.h>
 
 namespace {
 
-constexpr float kTanX = 0.62f; // half of the horizontal field of view
-constexpr float kPixel = kTanX / (kWidth / 2);
-constexpr float kFar = 1e9f;
 constexpr float kSquares = 0.8f; // floor squares per unit of length
 constexpr float kSoftness = 0.07f; // growth of shadow edges with distance
 
 const struct { int first, min; } kSteps[kQualityCount] = {{8, 4}, {8, 2}, {4, 2}, {4, 1}, {1, 1}};
-
-inline float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-inline V mix(V a, V b, float t) { return a + (b - a) * t; }
-inline V normalize(V v) { return v * (1.0f / sqrtf(dot(v, v))); }
-
-// Whole part, for the range used here. floorf is a slow library call on this processor.
-inline float whole(float v) { return (float)((int)(v + 8192.0f) - 8192); }
 
 // One axis of a checkerboard averaged over a width, times that width. Its edges are smooth and
 // far squares blend together.
@@ -286,22 +277,6 @@ inline uint32_t subBytes(uint32_t a, uint32_t b) {
 }
 inline uint32_t difference(uint32_t a, uint32_t b) { return subBytes(a, b) | subBytes(b, a); }
 
-// The part of the world seen through a few screen columns.
-struct Wedge {
-    V eye, forward, left, right; // inward normals of both sides
-    float leftSize, rightSize;
-    Wedge(const Camera& c, float s0, float s1)
-        : eye(c.eye), forward(c.forward), left(c.right - c.forward * s0), right(c.forward * s1 - c.right),
-          leftSize(sqrtf(1 + s0 * s0)), rightSize(sqrtf(1 + s1 * s1)) {}
-    bool touches(V center, float radius) const {
-        V oc = center - eye;
-        return dot(oc, forward) > -radius && dot(oc, left) > -radius * leftSize &&
-               dot(oc, right) > -radius * rightSize;
-    }
-};
-
-inline float columnAngle(const Camera& c, float x) { return (x - kWidth / 2) * kPixel - c.shift; }
-
 void prepare(Context& k, const Camera& cam, int x0) {
     const Scene& s = k.s;
     Wedge view(cam, columnAngle(cam, x0), columnAngle(cam, x0 + kChunkWidth + 1));
@@ -326,6 +301,7 @@ void prepare(Context& k, const Camera& cam, int x0) {
 
 struct Drawer {
     Context& k;
+    const RoomView* room; // instead of the scene, or null
     const Camera& cam;
     const Settings& set;
     int minStep, shift, rows; // grid points are minStep = 1 << shift pixels apart
@@ -342,7 +318,7 @@ struct Drawer {
             float sy = (y + 0.5f - kHeight / 2) * kPixel;
             V d = (columns[x] + cam.up * sy) * (1 / sqrtf(columnSize[x] + sy * sy));
             uint32_t id;
-            V c = tracePrimary(k, cam.eye, d, set.bounces, id);
+            V c = room ? room->trace(d, set.bounces, id) : tracePrimary(k, cam.eye, d, set.bounces, id);
             p = v = id << 24 | byteOf(c.x) << 16 | byteOf(c.y) << 8 | byteOf(c.z);
             k.w.pixels++;
         }
@@ -393,10 +369,12 @@ void clearBorders(Borders& b, const Settings& set) {
 void renderChunk(Worker& w, Borders& b, const Scene& s, const Camera& c, const Settings& set, int chunk, uint32_t* fb) {
     int x0 = chunk * kChunkWidth, first = kSteps[set.quality].first, least = kSteps[set.quality].min;
     Context k{s, w, kPixel * least, {}, {}, {}, {}};
-    prepare(k, c, x0);
+    RoomView room;
+    if (s.room) room.prepare(*s.room, w, c, x0, least, first);
+    else prepare(k, c, x0);
     int rows = kHeight / least + 1;
     memset(w.grid, 0, kChunkWidth / least * rows * sizeof(Sample));
-    Drawer d{k, c, set, least, least >> 1, rows, b.points[chunk], b.points[chunk + 1], fb + x0 * kHeight, {}, {}};
+    Drawer d{k, s.room ? &room : nullptr, c, set, least, least >> 1, rows, b.points[chunk], b.points[chunk + 1], fb + x0 * kHeight, {}, {}};
     for (int x = 0; x <= kChunkWidth; x += least) {
         float sx = columnAngle(c, x0 + x + 0.5f);
         d.columns[x] = c.forward + c.right * sx;
@@ -406,7 +384,7 @@ void renderChunk(Worker& w, Borders& b, const Scene& s, const Camera& c, const S
         for (int y = 0; y < kHeight; y += first) d.cell(x, y, first);
 }
 
-Camera makeCamera(float yaw, float pitch, float distance, float eyeSide, float depth) {
+Camera makeCamera(V target, float yaw, float pitch, float distance, float eyeSide, float depth) {
     Camera c;
     float cp = cosf(pitch), sp = sinf(pitch), cy = cosf(yaw), sy = sinf(yaw);
     c.forward = {-sy * cp, -sp, -cy * cp};
@@ -414,7 +392,7 @@ Camera makeCamera(float yaw, float pitch, float distance, float eyeSide, float d
     c.up = {-sy * sp, cp, -cy * sp};
     // At full depth, far things sit 7 pixels away from the screen plane in each eye.
     c.shift = eyeSide * depth * 7 * kPixel;
-    c.eye = V{0, 1.0f, 0} - c.forward * distance + c.right * (c.shift * distance);
+    c.eye = target - c.forward * distance + c.right * (c.shift * distance);
     return c;
 }
 

@@ -31,7 +31,10 @@ struct Sphere {
 
 enum class Ground { Checker, Water, None };
 
+struct Room; // see room.h
+
 struct Scene {
+    const Room* room = nullptr; // when set, draw this instead of everything below
     const char* name;
     Sphere spheres[kMaxSpheres];
     int count;
@@ -68,7 +71,7 @@ struct Worker {
 
 void buildScene(Scene& scene, int index, float time, float heroX, float heroZ);
 // eyeSide: -1 left, +1 right, 0 no 3D. depth: 0..1 from the 3D slider.
-Camera makeCamera(float yaw, float pitch, float distance, float eyeSide, float depth);
+Camera makeCamera(V target, float yaw, float pitch, float distance, float eyeSide, float depth);
 // To call for each view before its chunks.
 void clearBorders(Borders& b, const Settings& set);
 // Draws kChunkWidth columns into a rotated RGBA8 framebuffer.

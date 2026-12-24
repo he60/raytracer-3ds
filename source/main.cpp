@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include "tracer.h"
+#include "engine.h"
 
 namespace {
 
@@ -13,118 +13,15 @@ namespace {
 #define FIRST_SCENE 0
 #endif
 
-constexpr int kMaxWorkers = 4;
-
-struct Frame {
-    Scene scene;
-    Camera cameras[2];
-    Settings settings;
-    uint32_t* buffers[2];
-    int chunks;
-} frame;
-Borders borders[2];
-
-Worker workers[kMaxWorkers];
-Thread threads[kMaxWorkers];
-LightEvent startEvents[kMaxWorkers];
-LightSemaphore finished;
-int workerCores[kMaxWorkers] = {0};
-int workerCount = 1;
-int nextChunk;
-volatile bool quitting;
-
-void work(int index) {
-    // The system core only lends us part of its time: it must not hold the last pieces of a frame.
-    int limit = workerCores[index] == 1 ? frame.chunks - 4 : frame.chunks;
-    for (;;) {
-        if (__atomic_load_n(&nextChunk, __ATOMIC_RELAXED) >= limit) break;
-        int c = __atomic_fetch_add(&nextChunk, 1, __ATOMIC_RELAXED);
-        if (c >= frame.chunks) break;
-        int eye = c / kChunksPerEye;
-        renderChunk(workers[index], borders[eye], frame.scene, frame.cameras[eye], frame.settings,
-                    c % kChunksPerEye, frame.buffers[eye]);
-    }
-}
-
-// Flush-to-zero and default-NaN: the fast mode of the floating-point unit.
-void fastFloat() {
-    uint32_t v;
-    asm volatile("vmrs %0, fpscr" : "=r"(v));
-    asm volatile("vmsr fpscr, %0" : : "r"(v | 3u << 24));
-}
-
-void threadMain(void* arg) {
-    int index = (int)(intptr_t)arg;
-    fastFloat();
-    for (;;) {
-        LightEvent_Wait(&startEvents[index]);
-        if (quitting) return;
-        work(index);
-        LightSemaphore_Release(&finished, 1);
-    }
-}
-
-void addWorker(int core) {
-    int i = workerCount;
-    LightEvent_Init(&startEvents[i], RESET_ONESHOT);
-    workerCores[i] = core;
-    s32 priority = 0x30;
-    svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
-    threads[i] = threadCreate(threadMain, (void*)(intptr_t)i, 32 * 1024, priority - 1, core, false);
-    if (threads[i]) workerCount++;
-}
-
-float renderFrame() { // returns milliseconds
-    u64 begin = svcGetSystemTick();
-    for (int i = 0; i < workerCount; i++) workers[i].rays = workers[i].pixels = 0;
-    for (int e = 0; e * kChunksPerEye < frame.chunks; e++) clearBorders(borders[e], frame.settings);
-    nextChunk = 0;
-    __dmb();
-    for (int i = 1; i < workerCount; i++) LightEvent_Signal(&startEvents[i]);
-    work(0);
-    for (int i = 1; i < workerCount; i++) LightSemaphore_Acquire(&finished, 1);
-    return (float)((svcGetSystemTick() - begin) / CPU_TICKS_PER_MSEC);
-}
-
 void setView(float yaw, float pitch, float distance, float depth) {
     bool stereo = depth > 0.01f;
     frame.chunks = stereo ? 2 * kChunksPerEye : kChunksPerEye;
-    frame.cameras[0] = makeCamera(yaw, pitch, distance, stereo ? -1 : 0, depth);
-    frame.cameras[1] = makeCamera(yaw, pitch, distance, 1, depth);
+    frame.cameras[0] = makeCamera({0, 1, 0}, yaw, pitch, distance, stereo ? -1 : 0, depth);
+    frame.cameras[1] = makeCamera({0, 1, 0}, yaw, pitch, distance, 1, depth);
 }
-
-void countRays(uint32_t& rays, uint32_t& pixels) {
-    rays = pixels = 0;
-    for (int i = 0; i < workerCount; i++) { rays += workers[i].rays; pixels += workers[i].pixels; }
-}
-
-// Takes as much of the system core as the console allows, and returns the share in percent.
-int borrowSystemCore() {
-    for (int percent = 80; percent >= 20; percent -= 10)
-        if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(percent))) return percent;
-    return 0;
-}
-
-int systemShare;
-
-const char* const kQualityNames[kQualityCount] = {"Fastest", "Fast", "Balanced", "Sharp", "Every pixel"};
 
 #ifdef AUTOTEST
 uint32_t image[2][kWidth * kHeight], reference[kWidth * kHeight];
-
-void saveBmp(const char* path, const uint32_t* fb) {
-    static u8 out[54 + kWidth * kHeight * 3];
-    u32 header[13] = {sizeof out, 0, 54, 40, kWidth, kHeight, 1 | 24 << 16, 0, 0, 0, 0, 0, 0};
-    out[0] = 'B'; out[1] = 'M';
-    memcpy(out + 2, header, 52);
-    u8* p = out + 54;
-    for (int y = 0; y < kHeight; y++)
-        for (int x = 0; x < kWidth; x++) {
-            u32 c = fb[x * kHeight + y];
-            *p++ = c >> 8; *p++ = c >> 16; *p++ = c >> 24;
-        }
-    if (FILE* f = fopen(path, "wb")) { fwrite(out, 1, sizeof out, f); fclose(f); }
-}
 
 void autotest() {
     char path[64];
@@ -175,31 +72,6 @@ void autotest() {
     fclose(log);
 }
 #else
-
-// Three pictures: one on screen, one waiting for the screen, one being drawn. Drawing never has
-// to wait for the screen unless it runs faster than 60 frames per second.
-struct Screen {
-    uint32_t* views[3][2];
-    int drawing = 0;
-    unsigned registers = 0;
-
-    bool init() {
-        for (auto& picture : views)
-            for (auto& view : picture)
-                if (!(view = (uint32_t*)linearAlloc(kWidth * kHeight * 4))) return false;
-        return true;
-    }
-    void show(bool stereo) {
-        uint32_t** v = views[drawing];
-        for (int i = 0; i < (stereo ? 2 : 1); i++) GSPGPU_FlushDataCache(v[i], kWidth * kHeight * 4);
-        while (gspIsPresentPending(GSP_SCREEN_TOP)) gspWaitForVBlank0();
-        // Same mode bits as gfxScreenSwapBuffers: RGBA8, then 3D or normal 2D.
-        gspPresentBuffer(GSP_SCREEN_TOP, registers, v[0], stereo ? v[1] : v[0], kHeight * 4,
-                         GSP_RGBA8_OES | 0x100 | (stereo ? 0x20 : 0x40));
-        registers ^= 1;
-        drawing = (drawing + 1) % 3;
-    }
-} screen;
 
 // Turns the camera with the console, as if the scene stayed still behind the screen.
 // Sensor axes, for a console lying flat: left, up out of the touch screen, and away from the player.
@@ -346,28 +218,13 @@ void demo(bool isNew) {
 } // namespace
 
 int main() {
-    gfxInit(GSP_RGBA8_OES, GSP_RGB565_OES, false);
-    consoleInit(GFX_BOTTOM, nullptr);
-    osSetSpeedupEnable(true);
-    fastFloat();
-    bool isNew = false;
-    APT_CheckNew3DS(&isNew);
-    LightSemaphore_Init(&finished, 0, kMaxWorkers);
-    if (isNew) { addWorker(2); addWorker(3); } // refused where the console does not allow it
-    systemShare = borrowSystemCore();
-    if (systemShare) addWorker(1);
+    bool isNew = engineInit();
+    (void)isNew;
 #ifdef AUTOTEST
     autotest();
 #else
     if (screen.init()) demo(isNew);
 #endif
-    quitting = true;
-    __dmb();
-    for (int i = 1; i < workerCount; i++) {
-        LightEvent_Signal(&startEvents[i]);
-        threadJoin(threads[i], U64_MAX);
-        threadFree(threads[i]);
-    }
-    gfxExit();
+    engineExit();
     return 0;
 }
