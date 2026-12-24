@@ -3,6 +3,22 @@
 Real-time ray tracing on the Nintendo 3DS, in glasses-free 3D. The processor computes every ray; the
 graphics chip is not used. Six scenes show mirrors, refracting glass, soft shadows, reflective floors and rippling water.
 
+![Six scenes: mirror balls, glass, reflective floors and water](images/raytracer.png)
+
+**Download:** the [latest release](https://github.com/he60/raytracer-3ds/releases/latest) has this demo and
+Ray Forest, ready to copy to the `3ds` folder of an SD card.
+
+## Ray Forest
+
+![A ray-traced forest at dawn, with a mirror ball over a river, in summer and in winter](images/ray-forest.png)
+
+A second program, in [`forest/`](forest/README.md): walk along a river through an endless ray-traced forest,
+in autumn, summer or winter and at any time of day. It has sunbeams, soft shadows, reflections in the water
+and fireflies at night. On a New 3DS it runs at about 27 frames per second in Balanced and 13 in Sharp, at
+dawn with 3D off.
+
+The rest of this page is about the first demo, Ray Tracer 3D.
+
 ## Controls
 
 | Control | Action |
