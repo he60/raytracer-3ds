@@ -11,6 +11,7 @@
 #include "fire.h"
 #include "sound.h"
 #include "stones.h"
+#include "winter.h"
 #include "story.h"
 #include "text.h"
 
@@ -369,14 +370,15 @@ int countDots(const uint32_t* fb, int* where) {
     return count;
 }
 
-// Plays a part from start to end, as a player who follows the light. 3 and 4: part 1, 5 and 6: part 2, each in both directions.
+// Plays a part from start to end, as a player who follows the light. 3 and 4: part 1, 5 and 6: part 2, 7 and 8: part 3, each in both directions.
 void testStory() {
     mkdir("sdmc:/ember", 0777);
     const std::string folder = "sdmc:/ember/t" + std::to_string(AUTOTEST) + "/"; // several tests can run at the same time
     mkdir(folder.c_str(), 0777);
     FILE* log = fopen((folder + "log.txt").c_str(), "w");
     if (!log) return;
-    constexpr int kPart = AUTOTEST >= 5 ? 2 : 1;
+    constexpr int kPart = AUTOTEST >= 7 ? 3 : AUTOTEST >= 5 ? 2 : 1;
+    constexpr Step kLast = kPart == 1 ? kStays : kPart == 2 ? kWinter : kThaw;
     frame.buffers[0] = image[0]; frame.buffers[1] = image[1];
     frame.settings = {2, 2, false};
     soundInit();
@@ -386,7 +388,7 @@ void testStory() {
     fprintf(log, "%s: saving\n", saves ? "ok" : "FAIL");
     FILE* tape = fopen((folder + "story.raw").c_str(), "wb");
     static int16_t mix[1280 * 2];
-    int loudest = 0;
+    int loudest = 0, peak = 0;
     double power = 0;
     int mixed = 0;
     words.init(320, 96); action.init(320, 40); makeTitle();
@@ -400,15 +402,17 @@ void testStory() {
     int shots = 0, pictures = 0, last = -1, waited = 0;
     float around = 0, side = 1;
     const char* text = nullptr;
-    for (int i = 0; i < 25 * 300 && story.step != (kPart == 1 ? kStays : kWinter); i++, time += dt) {
+    for (int i = 0; i < 25 * 300 && story.step != kLast; i++, time += dt) {
         bool act = story.prompt && ++waited > (AUTOTEST == 4 ? 220 : 40); // a player needs a moment
         if (act) { fprintf(log, "  [%s]\n", story.prompt); waited = 0; }
         if (story.step == kHours) story.turn = time - stepBegan < 9 ? 0 : moon.hour < 0.3f || (time - stepBegan > 16 && moon.hour < kMoonAim - 0.02f) ? 1 : 0;
         if (AUTOTEST == 6 && story.step == kHours && time - stepBegan < 12) story.turn = -story.turn;
-        live(dt, time, p, act && story.step != kHours, walked);
+        if (story.step == kTurns) story.turn = time - stepBegan < 6 ? 0 : moon.hour < 0.2f || (time - stepBegan > 11 && moon.hour < kIceAim - 0.02f) ? 1 : 0;
+        if (AUTOTEST == 8 && story.step == kTurns && time - stepBegan < 7) story.turn = -story.turn;
+        live(dt, time, p, act && story.step != kHours && story.step != kTurns, walked);
         if (story.finished) ended = story.finished;
         soundMix(mix, 1280, 32000);
-        for (int16_t v : mix) { loudest = abs(v) > loudest ? abs(v) : loudest; power += (double)v * v; }
+        for (int16_t v : mix) { loudest = abs(v) > loudest ? abs(v) : loudest; peak = abs(v) > peak ? abs(v) : peak; power += (double)v * v; }
         mixed += 2560;
         if (tape) fwrite(mix, 1, sizeof mix, tape);
         if (story.text != text) {
@@ -428,15 +432,19 @@ void testStory() {
             dx -= kTile * floorf(dx / kTile + 0.5f); dz -= kTile * floorf(dz / kTile + 0.5f);
             float away = sqrtf(dx * dx + dz * dz), stop = story.step == kWaits ? 0.3f : story.step == kLeads ? 1.5f : story.step == kReturns || (story.step >= kAsks && story.step <= kStays) || story.step == kAshes ? 2.2f : 0.5f;
             if (story.step == kDigs) stop = 1.4f;
+            if (story.step == kPrintsGo) stop = 3;
+            if (story.step == kBrings) stop = 2.2f;
             V look = story.step >= kSeen && story.step <= kLeads ? wisp.at : story.step == kHours || story.step == kDigs ? stones.end + V{0, 0, story.step == kHours ? -1.8f : 0} : story.step == kFigure ? shade.at : to;
             if (story.step == kCarries && away < 2) look = {notes[0].on->x, 0, notes[0].on->z};
+            if (story.step >= kTurns && story.step <= kMelts) look = winter.ice;
+            if (story.step == kGrove && away < 2) look = {notes[0].on->x, 0, notes[0].on->z};
             if (story.step == kStones && away < 2) look = {notes[1].on->x, 0, notes[1].on->z};
             if ((story.step == kReads && story.since < 3) || story.step == kFound) look = {p.x - sinf(p.yaw), 0, p.z - cosf(p.yaw)};
             float lx = look.x - p.x, lz = look.z - p.z;
             lx -= kTile * floorf(lx / kTile + 0.5f); lz -= kTile * floorf(lz / kTile + 0.5f);
             float turn = atan2f(-lx, -lz) - p.yaw;
             p.yaw += (turn - 6.2831853f * floorf(turn / 6.2831853f + 0.5f)) * 0.1f;
-            p.pitch += ((story.step >= kSeen && story.step <= kRises ? 0.22f : story.step == kHours || story.step == kDigs ? 0.3f : story.step == kFigure ? 0.16f : 0.08f) - p.pitch) * 0.1f;
+            p.pitch += ((story.step >= kSeen && story.step <= kRises ? 0.22f : story.step == kHours || story.step == kDigs || story.step == kPrintsGo || story.step == kBrings ? 0.3f : story.step >= kTurns && story.step <= kMelts ? 0.2f : story.step == kFigure ? 0.16f : 0.08f) - p.pitch) * 0.1f;
             if (away > stop) { 
                 float step = 2.2f * dt / away, wx = dx * step, wz = dz * step, fromX = p.x, fromZ = p.z;
                 if (around > 0) { around -= dt; float swap = wx; wx = -wz * side; wz = swap * side; } // past something in the way
@@ -448,8 +456,26 @@ void testStory() {
         }
         bool begins = story.step != last;
         if (begins) {
-            if (last >= 0) fprintf(log, "%-7s %5.1f s, %.1f ms on average, %.1f at worst, sound %.1f%%\n", kStepNames[last], time - stepBegan, pictures ? sum / pictures : 0, worst, sqrt(power / (mixed + 1)) / 327.67);
+            if (last >= 0) { fprintf(log, "%-7s %5.1f s, %.1f ms on average, %.1f at worst, sound %.1f%%\n", kStepNames[last], time - stepBegan, pictures ? sum / pictures : 0, worst, sqrt(power / (mixed + 1)) / 327.67); if (last >= 0) fprintf(log, "        loudest %d%%\n", peak * 100 / 32767); peak = 0; }
             power = 0; mixed = 0;
+            if (story.step == kTurns) { // the way of the moon over the ice
+                fprintf(log, "  %d things; moon on the ice by hour:", forest.count);
+                float hour = moon.hour;
+                for (int h = -2; h <= 20; h++) {
+                    moon.hour = h * 0.05f; moveMoon(); moveForest(time);
+                    float sum = 0;
+                    for (int k = 0; k < 9; k++) sum += moonReaches(winter.ice + V{-0.3f + 0.3f * (k % 3), 1.3f, -0.3f + 0.3f * (k / 3)});
+                    fprintf(log, " %.0f", sum * 100 / 9);
+                }
+                fputc('\n', log);
+                moon.hour = hour; moveMoon(); moveForest(time);
+            }
+            if (story.step == kYields || story.step == kMelts) {
+                float sum = 0;
+                for (int k = 0; k < 5; k++) sum += moonReaches(winter.ice + winter.toMoon * 0.75f + V{0, 0.15f + 0.2f * k, 0});
+                bool good = story.step == kYields ? sum < 1.5f : sum > 3.5f;
+                fprintf(log, "%s: %.0f%% of the moon at the ice\n", good ? "ok" : "FAIL", sum * 20);
+            }
             last = story.step; stepBegan = time; sum = worst = 0; pictures = 0; waited = 0;
             fflush(log);
         }
@@ -476,6 +502,7 @@ void testStory() {
                     x0 = x < x0 ? x : x0; x1 = x > x1 ? x : x1; int row = kHeight - 1 - y; y0 = row < y0 ? row : y0; y1 = row > y1 ? row : y1;
                 }
             memcpy(image[0], with, sizeof with);
+            if (((story.step == kBlocked && in > 6) || (story.step == kGlows && in > 2 && in < 5)) && in < 9) fprintf(log, "%s: the Shadow can be seen\n", changed > (story.step == kGlows ? 500 : 2000) ? "ok" : "FAIL");
             if (story.step == kFigure && in > 2 && in < 5) fprintf(log, "%s: the Shadow can be seen\n", changed > 2000 ? "ok" : "FAIL");
             fprintf(log, "  the Shadow darkens %d points at %d..%d, %d..%d (%s, %.1f s), %.1f m away\n", changed, x0, x1, y0, y1, kStepNames[story.step], in, sqrtf(powf(shade.at.x - p.x, 2) + powf(shade.at.z - p.z, 2)));
         }
@@ -486,7 +513,7 @@ void testStory() {
     }
     if (tape) fclose(tape);
     fprintf(log, "%s: sound, loudest %d%%\n", loudest < 32767 ? "ok" : "FAIL", loudest * 100 / 32767);
-    fprintf(log, "%s: played to the end in %.0f s, %.0f m walked, %d pictures\n", story.step == (kPart == 1 ? kStays : kWinter) && ended == kPart ? "ok" : "FAIL", time, walked, shots);
+    fprintf(log, "%s: played to the end in %.0f s, %.0f m walked, %d pictures\n", story.step == kLast && ended == kPart ? "ok" : "FAIL", time, walked, shots);
     if (AUTOTEST != 3) { fprintf(log, "%s: every list was long enough (%d dropped)\ndone\n", forest.dropped ? "FAIL" : "ok", forest.dropped); fclose(log); return; }
     storyBegin(p, 0);
     story.eye = 1.6f; forest.fade = 0.75f; forest.fireflies = 0;

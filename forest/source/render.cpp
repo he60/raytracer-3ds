@@ -7,6 +7,7 @@
 #ifdef EMBER // the game in ../ember, which has a campfire
 #include "fire.h"
 #include "stones.h"
+#include "winter.h"
 #endif
 
 #ifdef AUTOTEST
@@ -193,6 +194,9 @@ template <bool findTop> float throughTrees(V p, float* top) {
         auto block = [&](float from, float to, float thickness) {
             if (from < 0.03f) from = 0.03f;
             if (to <= from) return;
+#ifdef EMBER
+            if (isIce(&o)) { if (!findTop) light *= 0.72f; return; }
+#endif
             if (findTop) { if (to - from > 0.3f && to * sun.y + p.y > *top) *top = to * sun.y + p.y; }
             else light *= 1 - clamp01((to - from) * thickness);
         };
@@ -458,8 +462,21 @@ struct Tracer {
 #endif
         if (s.snow > 0) c = mix(c, {0.55f, 0.61f, 0.7f}, clamp01(1.15f - path * 0.35f + (detail - broad) * 0.8f));
         if (bank < 0.35f) c = c * (0.45f + 1.57f * fmaxf(bank, 0)); // wet
-        float sun = l.sun.y * shine(p, t, shadows, 0);
         V n = {0, 1, 0};
+#ifdef EMBER
+        if (s.snow > 0) {
+            if (t < 16) c = c * (1 - 0.55f * printAt(p, n));
+            float x = p.x - winter.ice.x, z = p.z - winter.ice.z;
+            if (winter.level < 1 && winter.thawed && t < 20) { // the snow around the ice is gone too
+                x -= kTile * floorf(x * (1 / kTile) + 0.5f); z -= kTile * floorf(z * (1 / kTile) + 0.5f);
+                float away = sqrtf(x * x + z * z) + (noise(p.x * 3, p.z * 3 + 40) - 0.5f) * 1.5f + (detail - 0.5f) * 0.5f, wide = 1.05f * (1 - winter.level);
+                if (away < wide + 0.5f) c = mix(V{0.05f, 0.055f, 0.05f} * (0.5f + detail), c, clamp01((away - wide) * 2.5f));
+            }
+        }
+        float sun = fmaxf(dot(n, l.sun), 0) * shine(p, t, shadows, 0);
+#else
+        float sun = l.sun.y * shine(p, t, shadows, 0);
+#endif
         float bump = 0;
         return c * (l.ambient * (0.75f + 0.25f * sun) + l.sunColor * sun + smallLights(p, n, n, 0.32f, 0, bump));
     }
@@ -482,8 +499,41 @@ struct Tracer {
         return throughTrees<false>(p, nullptr);
     }
 
+#ifdef EMBER
+    // Ice: flat sides that mirror the sky, and a look into it, bent towards the middle, where the ember is.
+    V iceColor(const Hit& h, V p, V d, float t, bool shadows) const {
+        const Light& l = forest.light;
+        float side = (floorf(turnOf(h.n.x, h.n.z) * 1.5f + h.thing->tint) + 0.5f - h.thing->tint) * (1 / 1.5f);
+        float ridge = (turnOf(h.n.x, h.n.z) * 1.5f + h.thing->tint), corner = ridge - floorf(ridge);
+        corner = clamp01(1 - fminf(corner, 1 - corner) * 9);
+        if (side < 0) side += 4;
+        float z = side < 2 ? side - 1 : 3 - side, x = (1 - fabsf(z)) * (side < 2 ? 1 : -1);
+        V n = normalize({x, 0.2f * sqrtf(x * x + z * z), z}), into = normalize(d - n * 0.5f);
+        float depth = 0.5f + 0.5f * clamp01(-dot(d, n));
+        float veins = noise((h.local.x + into.x * 0.2f) * 11 + h.local.y * 5, (h.local.z + into.z * 0.2f) * 11 - h.local.y * 8 + h.thing->tint * 90);
+        float crack = clamp01(1 - fabsf(veins - 0.5f) * 14), cloudy = clamp01(veins * 2.6f - 0.8f);
+        float moon = shine(p + n * 0.05f, t, shadows, 0.5f), facing = fmaxf(dot(n, l.sun), 0);
+        V light = l.ambient * 1.2f + l.sunColor * (moon * (0.3f + 0.7f * facing)) + smallLights(p, n, d, 0.3f, 0.3f, 0) * V{0.22f, 0.36f, 0.6f};
+        V c = mix(V{0.03f, 0.14f, 0.24f}, V{0.3f, 0.55f, 0.68f}, clamp01(cloudy * depth * 0.5f + crack * 0.6f + corner * 0.7f)) * light + V{0.004f, 0.014f, 0.024f};
+        V mirrored = d - n * (2 * dot(d, n));
+        float edge = clamp01(1 + dot(d, n)), shining = fmaxf(dot(mirrored, l.sun), 0);
+        shining *= shining; shining *= shining; shining *= shining;
+        c = c + sky({mirrored.x, fabsf(mirrored.y), mirrored.z}) * (0.05f + 0.7f * edge * edge * edge) + l.sunColor * (moon * shining * shining * 0.6f);
+        if (coal.light > 0) {
+            V to = {coal.at.x - p.x, coal.at.y - p.y, coal.at.z - p.z};
+            to.x -= kTile * floorf(to.x * (1 / kTile) + 0.5f); to.z -= kTile * floorf(to.z * (1 / kTile) + 0.5f);
+            V off = to - into * fmaxf(dot(to, into), 0);
+            c = c + coal.color * (coal.light * (0.013f / (dot(off, off) + 0.006f)) * (0.3f + 0.8f * cloudy + 0.8f * crack + 0.5f * corner));
+        }
+        return h.local.y < 0.09f ? mix(V{0.55f, 0.61f, 0.7f} * light, c, clamp01(h.local.y * 11 + (veins - 0.5f))) : c;
+    }
+#endif
+
     V thingColor(const Hit& h, V p, V d, float t, bool shadows, bool mirrors) const {
         const Thing& o = *h.thing;
+#ifdef EMBER
+        if (isIce(&o)) return iceColor(h, p, d, t, shadows);
+#endif
         const Season& s = forest.season;
         const Light& l = forest.light;
         V n = h.n, c;
@@ -651,7 +701,7 @@ struct Tracer {
     // The pattern on a thing. Returns which side of the square around it is used, as each has its own.
     int skinOf(const Hit& h, V d, float through, Skin& skin) const {
         const Thing& o = *h.thing;
-        if (o.kind == Kind::Mushroom) return 0;
+        if (o.kind == Kind::Mushroom || isIce(&o)) return 0;
         float facing = fabsf(dot(h.n, d)), size = h.t * kPixel * kSkinScale;
         int level = level2(size * size / (facing + 0.1f)) + (int)((1 - through) * 700), face = 0;
         if (level >= kSkinNone) return 0;
@@ -1017,6 +1067,10 @@ struct Drawer {
 };
 
 } // namespace
+
+#ifdef EMBER
+float moonReaches(V p) { return throughTrees<false>(p, nullptr); }
+#endif
 
 float shadowTop(float x, float z) {
     float top = 0;

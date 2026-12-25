@@ -38,5 +38,5 @@ inline bool noteAt(const Thing* o, V local, V& color) {
     return false;
 }
 
-struct Coal { V at = {0, 0, 0}; float light = 0; }; // the second ember
+struct Coal { V at = {0, 0, 0}; float light = 0; V color = {0.6f, 0.95f, 1.5f}; }; // the second ember, later the third
 extern Coal coal;

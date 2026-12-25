@@ -1,6 +1,7 @@
 #include "stones.h"
 #include "fire.h"
 #include "shading.h"
+#include "winter.h"
 
 Stones stones;
 Moon moon;
@@ -59,6 +60,7 @@ static void openStage(V place) {
 void placeStones() {
     openStage(shadePlace(1));
     openStage(shadePlace(-1));
+    clearGrove();
     V sun = moonAt(kMoonAim);
     float flat = sqrtf(sun.x * sun.x + sun.z * sun.z), rise = sun.y / flat, dx = sun.x / flat, dz = sun.z / flat;
     float x = firePlace().x + kTile / 2;
@@ -88,8 +90,10 @@ void placeStones() {
         stones.stones[i] = &(forest.things[forest.count++] = o);
     }
 
+    plantGrove();
+
     Thing& s = forest.things[kShadeThing] = upright(0, 0); // a person in a long coat
-    cone(s, 20, 0.08f / 20, 0, 1.85f);
+    cone(s, 20, 0.1f / 20, 0, 1.85f);
     cone(s, 3.6f, 0.103f, 0.1f, 1.62f);
     for (int i = 0; i < 4; i++) blob(s, {0, 0, 0}, i < 2 ? 0.17f : 0.1f); // shoulders and hands
     blob(s, {0, 1.95f, 0}, 0.165f);

@@ -24,7 +24,7 @@ Spark sparks[kSparks];
 Spark flakes[kFlakes];
 V lit(V at) { // snow in the light of the fire and of the torch
     V to = fire.light - at, to2 = torch.light - at;
-    return V{0.3f, 0.36f, 0.48f} + fire.color * (fire.power * 0.3f / (1 + dot(to, to))) + torch.color * (torch.power * 0.2f / (1 + dot(to2, to2)));
+    return V{0.3f, 0.36f, 0.48f} * (0.5f + 0.6f * moon.light) + fire.color * (fire.power * 0.3f / (1 + dot(to, to))) + torch.color * (torch.power * 0.2f / (1 + dot(to2, to2)));
 }
 #endif
 
@@ -112,10 +112,10 @@ void moveSparks(V head, V forward) {
         if (i == kSparks - 2) {
             float beat = 0.8f + 0.2f * sinf(t * 2.1f);
             s.position = beside(coal.at);
-            s.color = V{0.6f, 0.95f, 1.5f} * (coal.light * beat);
+            s.color = coal.color * (coal.light * beat);
             s.radius = 0.055f;
             s.light = true;
-            if (coal.light > 0 && forest.lampCount < 4) forest.lamps[forest.lampCount++] = {s.position + V{0, 0.12f, 0}, V{0.3f, 0.55f, 0.9f} * (coal.light * beat)};
+            if (coal.light > 0 && forest.lampCount < 4) forest.lamps[forest.lampCount++] = {s.position + V{0, 0.12f, 0}, coal.color * (0.58f * coal.light * beat)};
             continue;
         }
         if (i < 18 && wisp.real > 0 && (wisp.traced || i % 3 == 0)) { // what the Wisp leaves behind
