@@ -67,6 +67,10 @@ struct Forest {
     int shaftNext = 0, shaftLimit = 0;  // rows being traced for the map that is not shown
     V shaftSun = {0, 0, 0};
     float saturation = 1.3f;            // 1 = natural colors
+#ifdef EMBER
+    float fade = 1;                     // brightness of the whole picture
+    float fireflies = 1;                // how many of them are awake
+#endif
     Season season;
     Light light;
     float time = 0;

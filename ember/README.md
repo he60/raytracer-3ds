@@ -1,7 +1,7 @@
 # Ember
 
-The start of a small game in [Ray Forest](../forest): a campfire in an endless night. For now there is
-only the fire, to look at and to measure. The plan is in [STORY.md](STORY.md) (it tells the whole story).
+A small game in [Ray Forest](../forest): an endless night, a dead fire, and a light that is only there in the river.
+Part one of five can be played; the plan is in [STORY.md](STORY.md) (it tells the whole story).
 
 Made for the New 3DS. The forest and its tracer are those of Ray Forest, built with `EMBER` defined;
 `source/fire.h` has the light, the shadows and the flames.
@@ -17,6 +17,11 @@ Made for the New 3DS. The forest and its tracer are those of Ray Forest, built w
 /c/devkitPro/msys2/usr/bin/bash -lc "make -C '$PWD'"
 ```
 
-A turns the fire on and off, B only its shadows, X changes the quality, L and R the season.
-`make AUTOTEST=1` saves pictures and timings to `/ember/`, `AUTOTEST=2` walks around the fire and checks the
-shadows and the sound.
+Circle pad to walk, C-stick, directional buttons or touch screen to look, A to act, START to leave. X changes the
+quality (it adapts by itself until then), SELECT shows the speed. The game saves at the fire, in `/3ds/ember/`.
+
+- `source/story.cpp` has the steps of the story and the Wisp; its light is traced like that of the fire.
+- `source/text.cpp` draws the texts with the letters of the console.
+
+`make AUTOTEST=1` saves pictures and timings of the fire to `/ember/`, `AUTOTEST=2` walks around it and checks the
+shadows and the sound, `AUTOTEST=3` plays the story to its end, `AUTOTEST=4` does so the other way along the river.

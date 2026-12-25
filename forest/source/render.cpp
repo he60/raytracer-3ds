@@ -272,6 +272,9 @@ struct Tracer {
     V eye;
     float footprint;      // size of a traced point at distance 1
     bool fullReflections; // with their own shadows
+#ifdef EMBER
+    mutable bool reflected = false; // the point being lit is seen in the river
+#endif
     int count = 0;
     const Seen* strip[kMaxStrip]; // for reflections in the river
     struct Item { const Seen* seen; uint32_t parts; };
@@ -330,7 +333,7 @@ struct Tracer {
                     for (int i = 0; i < parts; i++) {
                         float at = t + step * 0.5f, y = eye.y + d.y * at;
 #ifdef EMBER
-                        float shine = fire.level > 0 ? burning.step(t, t + step) : 0;
+                        float shine = fire.power * fire.direct > 0 ? burning.step(t, t + step) : 0;
 #endif
                         t += step;
                         if (y < 0) y = -y; // the rest of the way after the river's mirror
@@ -375,7 +378,7 @@ struct Tracer {
     V veil(const Air& a) const {
         V c = forest.light.skyLow * (a.ambient * 0.5f) + forest.light.beam * a.sun;
 #ifdef EMBER
-        c = c + fire.color * (a.fire * 0.11f);
+        c = c + fire.color * (a.fire * 0.11f * fire.direct);
 #endif
         return c;
     }
@@ -409,9 +412,19 @@ struct Tracer {
         return mix(sky(d), forest.season.pineDark * forest.light.ambient, cover);
     }
 
+#ifdef EMBER
+    // Squared distance to the middle of the ashes between the stones.
+    static float ashAway2(V p) {
+        float x = p.x - fire.place.x, z = p.z - fire.place.z;
+        x -= kTile * floorf(x * (1 / kTile) + 0.5f); z -= kTile * floorf(z * (1 / kTile) + 0.5f);
+        return x * x + z * z;
+    }
+#endif
     V smallLights(V p, V n, V d, float wrap, float glow, float bump) const { // and the fire
 #ifdef EMBER
-        V sum = fireLight(p + n * 0.04f, n, d, wrap, glow, bump, w.rays);
+        V sum = {0, 0, 0};
+        float share = reflected ? fire.mirrored : fire.direct;
+        if (share > 0) sum = fireLight(p + n * 0.04f, n, d, wrap, glow, bump, w.rays) * share;
 #else
         V sum = {0, 0, 0};
 #endif
@@ -437,6 +450,10 @@ struct Tracer {
         float litter = clamp01((detail - 0.53f) * 7) * s.litterAmount * (1 - path * 0.6f);
         c = mix(c, s.litter, litter);
         c = c * (0.45f + 1.1f * detail);
+#ifdef EMBER
+        float ash2 = ashAway2(p);
+        if (ash2 < 0.36f) c = mix(V{0.1f, 0.095f, 0.09f} * (0.5f + detail), c, clamp01(ash2 * 9 - 2.2f));
+#endif
         if (s.snow > 0) c = mix(c, {0.55f, 0.61f, 0.7f}, clamp01(1.15f - path * 0.35f + (detail - broad) * 0.8f));
         if (bank < 0.35f) c = c * (0.45f + 1.57f * fmaxf(bank, 0)); // wet
         float sun = l.sun.y * shine(p, t, shadows, 0);
@@ -692,7 +709,12 @@ struct Tracer {
         Air a = airAt(x, y, ground);
 #ifdef EMBER
         float size = ground * kPixel * kSkinScale; // the ground is seen at a low angle: longer than wide
-        skin = skinAt(forest.season.snow > 0 ? kSkinSnow : kSkinFloor, p.x * kSkinScale, p.z * kSkinScale,
+#ifdef EMBER
+        bool fine = forest.season.snow > 0 || ashAway2(p) < 0.3f; // ash is as fine as snow
+#else
+        bool fine = forest.season.snow > 0;
+#endif
+        skin = skinAt(fine ? kSkinSnow : kSkinFloor, p.x * kSkinScale, p.z * kSkinScale,
                       level2(size * size * (0.6f + ground * 0.6f)) + (int)((1 - a.through) * 700));
 #endif
         return groundColor(p, ground, bank, true) * a.through + veil(a);
@@ -711,9 +733,13 @@ struct Tracer {
         closest(p, r, t, hit);
         Air near = airAt(x, y, t), far = airAt(x, y, hit.thing ? t + hit.t : kFar);
         V seen;
+#ifdef EMBER
+        reflected = true;
+#endif
         if (hit.thing) seen = thingColor(hit, p + r * hit.t, r, t + hit.t, fullReflections, false);
         else { uint32_t unused; seen = distance(r, unused); }
 #ifdef EMBER
+        reflected = false;
         V burning = flames(p, r, hit.t);
         if (burning.x > 0.02f) { id = 7; seen = seen + burning; }
 #endif
@@ -796,6 +822,9 @@ struct Drawer {
 #endif
             float grey = c.x * 0.25f + c.y * 0.65f + c.z * 0.1f;
             c = V{grey, grey, grey} + (c - V{grey, grey, grey}) * forest.saturation;
+#ifdef EMBER
+            c = c * forest.fade;
+#endif
             v = id << 24 | tone(c.x) << 16 | tone(c.y) << 8 | tone(c.z);
 #ifdef EMBER
             if (shared) publish(p, v); else

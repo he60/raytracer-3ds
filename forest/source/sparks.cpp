@@ -6,7 +6,14 @@
 
 namespace {
 
-constexpr int kSparks = 44, kStars = 60;
+#ifdef EMBER
+constexpr int kSparks = 45; // the last one is the Wisp
+V trail[24];                // where the Wisp was, each a twenty-fifth of a second apart
+float trailTime;
+#else
+constexpr int kSparks = 44;
+#endif
+constexpr int kStars = 60;
 constexpr float kBox = 16; // sparks fill a box around the head; the forest repeats after 4 of them
 
 struct Spark { V position, color; float radius; bool light; };
@@ -21,6 +28,9 @@ float hash(int i) {
 float around(float v) { return v - kBox * floorf(v * (1 / kBox) + 0.5f); }
 
 void dot2d(uint32_t* fb, float x, float y, float radius, V color, bool light) {
+#ifdef EMBER
+    color = color * forest.fade;
+#endif
     int x0 = (int)(x - radius), x1 = (int)(x + radius), y0 = (int)(y - radius), y1 = (int)(y + radius);
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
@@ -51,6 +61,18 @@ void moveSparks(V head, V forward) {
     float t = forest.time;
     bool snow = forest.season.snow > 0;
     float fireflies = snow ? 0 : clamp01(l.night * 2 - 0.8f), day = 0.15f + 0.85f * (1 - l.night);
+#ifdef EMBER
+    fireflies *= forest.fireflies;
+    auto beside = [&](V v) { // the copy of it next to the head
+        v.x -= kTile * floorf((v.x - head.x) / kTile + 0.5f); v.z -= kTile * floorf((v.z - head.z) / kTile + 0.5f);
+        return v;
+    };
+    if (t < trailTime || t > trailTime + 1) trailTime = t - 1;
+    for (; trailTime + 0.04f <= t; trailTime += 0.04f) {
+        for (int i = 23; i > 0; i--) trail[i] = trail[i - 1];
+        trail[0] = wisp.at;
+    }
+#endif
     forest.lampCount = 0;
     float distances[4];
     for (int i = 0; i < kSparks; i++) {
@@ -58,10 +80,26 @@ void moveSparks(V head, V forward) {
         Spark& s = sparks[i];
         V p;
 #ifdef EMBER
+        if (i == kSparks - 1) {
+            s.position = beside(wisp.at);
+            s.color = V{1.5f, 1.15f, 0.75f} * wisp.real;
+            s.radius = 0.075f;
+            s.light = true;
+            if (!wisp.traced && wisp.real > 0 && forest.lampCount < 4) forest.lamps[forest.lampCount++] = {s.position, V{0.9f, 0.6f, 0.35f} * wisp.real};
+            continue;
+        }
+        if (i < 18 && wisp.real > 0 && (wisp.traced || i % 3 == 0)) { // what the Wisp leaves behind
+            float life = t * (0.9f + 0.5f * b) + e, up = life - floorf(life), spin = e * 7 + floorf(life) * 2.4f;
+            s.position = beside(trail[(int)(up * 23)]) + V{cosf(spin) * 0.16f * up, 0.05f * sinf(spin * 3) - 0.3f * up * up, sinf(spin) * 0.16f * up};
+            s.color = V{1.3f, 0.75f, 0.35f} * ((1 - up) * wisp.real);
+            s.radius = 0.014f;
+            s.light = true;
+            continue;
+        }
         if (i < 18) { // glowing bits that rise from the fire
             float life = t * (0.28f + 0.25f * b) + e, up = life - floorf(life), spin = e * 7 + floorf(life) * 2.4f + up * 3;
             s.position = fire.base + V{cosf(spin) * (0.12f + 0.45f * up), 0.5f + up * (1.6f + b * 1.8f), sinf(spin) * (0.12f + 0.45f * up)};
-            s.color = V{1.6f, 0.6f, 0.12f} * ((1 - up) * fire.level);
+            s.color = V{1.6f, 0.6f, 0.12f} * ((1 - up) * (wisp.traced ? 0 : fire.level));
             s.radius = 0.013f;
             s.light = true;
             continue;
@@ -78,7 +116,14 @@ void moveSparks(V head, V forward) {
             float down = b * 40 + t * fall;
             p = {a + 0.35f * sinf(t * 1.1f + e) + t * 0.25f, height - fmodf(down, height), c + 0.35f * cosf(t * 0.9f + e)};
             s.color = snow ? V{0.9f, 0.94f, 1} * (0.35f + 0.65f * day) : (i & 1 ? V{0.95f, 0.55f, 0.12f} : V{0.85f, 0.3f, 0.1f}) * day;
+#ifdef EMBER
+            float glow = clamp01(0.12f + 0.6f * fire.power * fire.direct); // in the light of the fire, not black in front of it
+            if (!snow) s.color = (i & 1 ? V{0.95f, 0.5f, 0.12f} : V{0.8f, 0.3f, 0.1f}) * glow;
+#endif
             s.radius = snow ? 0.018f : 0.035f;
+#ifdef EMBER
+            if (!snow) s.radius *= clamp01(glow * 6 - 0.9f); // unlit leaves would be black dots
+#endif
             s.light = false;
         } else { // pollen
             p = {a + 0.5f * sinf(t * 0.3f + e), 0.4f + b * 2.6f + 0.2f * sinf(t * 0.5f + e), c + t * 0.12f};
@@ -122,8 +167,16 @@ void drawSparks(int eye, const Camera& c, uint32_t* fb) {
         }
     for (const Spark& s : sparks) {
         if (s.radius <= 0) continue;
+#ifdef EMBER
+        bool isWisp = &s == &sparks[kSparks - 1];
+        if (isWisp && wisp.mirrored <= 0) continue;
+        if (!isWisp && s.light && s.color.x <= 0 && s.color.y <= 0) continue;
+#endif
         V v = s.position - c.eye;
         float far = sqrtf(dot(v, v)), least = s.light ? 1.2f : 0.8f;
+#ifdef EMBER
+        if (!isWisp || wisp.real > 0)
+#endif
         if (project(v, x, y, ahead) && visible(eye, c.eye, v * (1 / far), far)) {
             float r = s.radius / (ahead * kPixel);
             dot2d(fb, x, y, fminf(fmaxf(r, least), 14), s.color, s.light);
@@ -139,6 +192,14 @@ void drawSparks(int eye, const Camera& c, uint32_t* fb) {
         far = sqrtf(dot(v, v));
         if (!visible(eye, c.eye, v * (1 / far), far * part * 0.86f)) continue;
         float r = fminf(fmaxf(s.radius / (ahead * kPixel), 1.2f), 10);
+#ifdef EMBER
+        if (isWisp) { // much brighter than the others, with a halo on the ripples
+            V glow = V{1.5f, 1.15f, 0.75f} * wisp.mirrored;
+            for (int i = -2; i <= 2; i++) dot2d(fb, x + sinf(forest.time * 3 + i * 2) * r * 0.5f, y + i * r * 0.9f, r * 1.2f, glow * (i ? 0.45f : 1), true);
+            dot2d(fb, x, y, fminf(r * 5, 40), glow * 0.35f, true);
+            continue;
+        }
+#endif
         for (int i = -1; i <= 1; i++) dot2d(fb, x + sinf(forest.time * 3 + i * 2) * r * 0.4f, y + i * r, r, s.color * 0.35f, true);
     }
 }

@@ -3,6 +3,7 @@
 #include <string.h>
 
 Fire fire;
+Wisp wisp;
 
 namespace {
 struct Around { float x, z, trunk; bool tall; const Thing* thing; }; // trunk: its radius near the ground
@@ -18,21 +19,22 @@ V firePlace() {
     return {x, 0, riverCenter(x) + kPathOffset + 2.2f};
 }
 
-void buildFire() {
-    home = fire.base = firePlace();
+// Everything that can stand in the light around a place on the ground, the nearest first.
+static void gather(V place, bool atFire) {
+    home = fire.base = place;
     aroundCount = fire.ownCount = 0;
     for (int i = 0; i < forest.count; i++) {
         const Thing& o = forest.things[i];
         float x = near(o.x - home.x), z = near(o.z - home.z), away = sqrtf(x * x + z * z);
         if (away - o.reach > kFireRange || (o.kind == Kind::Mushroom && away > 6)) continue;
-        if (away < 1.3f) {
+        if (atFire && away < 1.3f) {
             if (fire.ownCount < 16) fire.own[fire.ownCount++] = entryFor(o, x, z, 0, o.reach + kSoft, false);
             continue;
         }
         float lowest = 100; // of its branches
         for (int k = 1; k < o.coneCount; k++) lowest = fminf(lowest, o.cones[k].low);
         for (int k = 0; k < o.blobCount; k++) lowest = fminf(lowest, o.blobs[k].center.y - o.blobs[k].radius);
-        around[aroundCount++] = {x, z, o.coneCount ? o.cones[0].slope * o.cones[0].apex : 0, o.kind <= Kind::Birch && lowest > 1.3f, &o};
+        around[aroundCount++] = {x, z, o.coneCount ? o.cones[0].slope * o.cones[0].apex : 0, o.kind <= Kind::Birch && lowest > (atFire ? 1.3f : 1.7f), &o};
     }
     auto distance = [](const Around& a) { return sqrtf(a.x * a.x + a.z * a.z) - a.thing->reach; };
     std::sort(around, around + aroundCount, [&](const Around& a, const Around& b) { return distance(a) < distance(b); });
@@ -112,7 +114,7 @@ float throughThings(V p, const Fire::Entry* e, int left) {
 V fireLight(V p, V n, V d, float wrap, float glow, float bump, uint32_t& rays) {
     V to = fire.light - p;
     float d2 = dot(to, to);
-    if (d2 > kFireRange * kFireRange || fire.level <= 0) return {0, 0, 0};
+    if (d2 > kFireRange * kFireRange || fire.power <= 0) return {0, 0, 0};
     float away = sqrtf(d2), inv = 1 / away, facing = (dot(to, n) * inv + bump) * (1 - wrap) + wrap;
     if (facing < 0) facing = 0;
     if (glow > 0) {
@@ -130,6 +132,8 @@ Fire::Entry entryFor(const Thing& o, float x, float z, float nearest, float wide
     const Cone& k = o.cones[0];
     return {x, z, nearest, wide, o.height, trunkOnly, &o, o.leanX, o.leanZ, k.apex, k.slope, o.coneCount ? k.top : 0};
 }
+
+void buildFire() { fire.place = firePlace(); gather(fire.place, true); }
 
 // Lists every thing in the directions where its shadow can fall.
 static void listDirections() {
@@ -164,9 +168,27 @@ static void listDirections() {
     }
 }
 
+static void findBeams();
 void moveFire(float time, V eye) {
     time = fmodf(time, 640); // the noise repeats after this
     fire.time = time;
+    static bool atFire = true;
+    if (wisp.traced) {
+        gather({eye.x + near(wisp.at.x - eye.x), 0, eye.z + near(wisp.at.z - eye.z)}, false);
+        atFire = false;
+        float strongest = fmaxf(wisp.real, wisp.mirrored);
+        fire.light = {fire.base.x, fmaxf(wisp.at.y, 0.12f), fire.base.z};
+        fire.power = strongest;
+        fire.color = V{1, 0.66f, 0.36f} * (12 * strongest * (0.9f + 0.2f * noise(time * 3, 33)));
+        fire.direct = strongest > 0 ? wisp.real / strongest : 0;
+        fire.mirrored = strongest > 0 ? wisp.mirrored / strongest : 0;
+        if (strongest > 0) listDirections();
+        findBeams();
+        return;
+    }
+    if (!atFire) { buildFire(); atFire = true; }
+    fire.power = fire.level;
+    fire.direct = fire.mirrored = 1;
     fire.base = {eye.x + near(home.x - eye.x), 0, eye.z + near(home.z - eye.z)};
     // The light wanders a little inside the flames and flickers. Noise never swings like a pendulum.
     auto shake = [&](float row) { return (noise(time * 1.4f, row) - 0.5f) * 1.4f + (noise(time * 4.2f, row + 20) - 0.5f) * 0.6f; };
@@ -176,6 +198,11 @@ void moveFire(float time, V eye) {
     for (int i = 0; i < 4; i++)
         fire.tongues[i] = {places[i][0], places[i][1], places[i][2] * (0.4f + 0.6f * fire.level) * (0.7f + 0.6f * noise(time * 2.6f, 90 + i * 8))};
     listDirections();
+    findBeams();
+}
+
+// How far the light gets between the trunks.
+static void findBeams() {
     for (float& r : fire.reach) r = kFireRange * 4;
     V start = fire.light - fire.base;
     for (int i = 0; i < aroundCount; i++) {

@@ -18,7 +18,7 @@ enum Sound {
     kWind, kLeaves, kRiver, kCrickets, kTit, kWarbler, kBlackbird, kChiffchaff, kCuckoo, kWoodpecker, kOwl,
     kGrassStep, kLeafStep, kSnowStep, kWaterStep, kPiano, kPiano2, kPiano3, kPiano4, kFlute, kString,
 #ifdef EMBER
-    kFire,
+    kFire, kRing, kLaugh, kRise, kCatch,
 #endif
     kSoundCount
 };
@@ -26,7 +26,7 @@ const char* const kNames[kSoundCount] = {
     "wind", "leaves", "river", "crickets", "tit", "warbler", "blackbird", "chiffchaff", "cuckoo", "woodpecker", "owl",
     "step-grass", "step-leaves", "step-snow", "step-water", "piano-1", "piano-2", "piano-3", "piano-4", "flute", "strings",
 #ifdef EMBER
-    "fire",
+    "fire", "wisp-rings", "wisp-laughs", "wisp-rises", "fire-catches",
 #endif
 };
 
@@ -168,7 +168,7 @@ float waves(float u, int a, int b, int c) { // slow and uneven, the same at both
 float lengthOf(int sound) {
     static const float seconds[kSoundCount] = {12, 8, 10, 5, 1.7f, 2.4f, 2.8f, 2.4f, 1.6f, 1.3f, 4.2f, 0.5f, 0.5f, 0.5f, 0.8f, 5, 5, 4.5f, 4, 2, 4,
 #ifdef EMBER
-        11,
+        11, 3, 2.6f, 5, 5,
 #endif
     };
     return seconds[sound];
@@ -284,6 +284,27 @@ void perform(int sound, Tape& t) {
         rush(t, 1100, 1300, 0.7f, 0.035f, [](float) { return 1.0f; });
         break;
 #ifdef EMBER
+    // Small bells of glass. Their upper tones are not in tune with the lower ones, which is a bit strange to hear.
+    case kRing: case kLaugh: case kRise: {
+        static const float rings[] = {0, 79, 0.28f, 86}, laughs[] = {0, 91, 0.09f, 88, 0.18f, 93, 0.3f, 86, 0.42f, 95};
+        static const float rises[] = {0, 67, 0.35f, 71, 0.7f, 74, 1.05f, 78, 1.4f, 81, 1.75f, 83, 2.1f, 86, 2.4f, 90, 2.6f, 93, 2.7f, 98};
+        const float* list = sound == kRing ? rings : sound == kLaugh ? laughs : rises;
+        int count = sound == kRing ? 2 : sound == kLaugh ? 5 : 10;
+        for (int i = 0; i < count; i++) {
+            float pitch = 440 * exp2f((list[i * 2 + 1] - 69) / 12), loud = 0.6f + 0.4f * i / count, last = sound == kLaugh ? 0.12f : 0.32f;
+            t.ring(list[i * 2], last, pitch, 0, loud);
+            t.ring(list[i * 2], last * 0.5f, pitch * 2.76f, 0, loud * 0.35f);
+            t.ring(list[i * 2], last * 0.25f, fminf(pitch * 5.4f, 9000), 0, loud * 0.12f);
+            t.ring(list[i * 2] + 0.004f, last * 1.2f, pitch * 1.004f, 0, loud * 0.4f);
+        }
+        t.room(0.5f);
+        return;
+    }
+    case kCatch: // air is pulled in, then the wood catches
+        rush(t, 120, 520, 0.8f, 1.6f, [](float u) { float a = u * 5; return a < 0.45f ? a * a * 5 : expf(-(a - 0.45f) * 1.1f); });
+        rush(t, 600, 1800, 1, 0.35f, [](float u) { float a = u * 5; return a < 0.45f ? a * a * 5 : expf(-(a - 0.45f) * 2); });
+        for (int i = 0; i < 70; i++) { float at = 0.4f + 4 * random01() * random01(); t.crunch(at, between(0.002f, 0.008f), between(700, 4000), 0.6f, between(0.6f, 2.6f)); }
+        return;
     case kFire: // a soft roar, small cracks, and now and then a big one
         rush(t, 90, 210, 0.9f, 0.5f, [](float u) { return waves(u, 3, 7, 11); });
         rush(t, 500, 900, 1.2f, 0.10f, [](float u) { return waves(u, 4, 9, 13); });
@@ -330,7 +351,11 @@ bool makeSounds() {
         if (!data) return false;
         float scale = 30000 / most;
         for (int n = 0; n < t.count; n++) {
+#ifdef EMBER
+            float end = i <= kCrickets || (i >= kFlute && i <= kFire) ? 1 : (t.count - n) / (i >= kPiano ? 15000.0f : 500.0f); // no click at the end
+#else
             float end = i <= kCrickets || i >= kFlute ? 1 : (t.count - n) / (i >= kPiano ? 15000.0f : 500.0f); // no click at the end
+#endif
             data[n] = (s16)(work[n] * scale * (end < 1 ? end : 1));
         }
         DSP_FlushDataCache(data, t.count * 2);
@@ -342,7 +367,7 @@ bool makeSounds() {
 // ---- Playing them. Each voice is a channel of the sound chip.
 enum { kWindLeft, kWindRight, kLeavesVoice, kRiverVoice, kCricketsLeft, kCricketsRight, kStepVoice,
 #ifdef EMBER
-       kFireVoice, kCaller, kCallers = 2,
+       kFireVoice, kWispVoice, kCaller, kCallers = 1,
 #else
        kCaller, kCallers = 3,
 #endif
@@ -477,6 +502,12 @@ const Piece kPieces[] = {
       {77, 4}, {79, 2}, {81, 2}, {79, 2}, {76, 2}, {72, 4}, {70, 2}, {74, 2}, {79, 4}, {76, 2}, {77, 2}, {79, 4}}}};
 constexpr int kPieceCount = 3;
 
+} // namespace
+#ifdef EMBER
+volatile int soundMusic = 0;
+#endif
+namespace {
+
 struct Music {
     uint32_t dice = 4711; // its own, because it runs in another thread
     float wait = 2, clock = 0, time = 0;
@@ -568,8 +599,12 @@ struct Music {
         if (!piece) {
             wait -= dt;
             if (wait <= 0) {
+#ifdef EMBER
+                if (soundMusic >= 0) { start(soundMusic); soundMusic = soundMusic == 2 ? 1 : 2; }
+#else
                 bool sad = forest.light.night > 0.5f || forest.season.snow > 0;
                 start(played++ % 2 ? 2 : sad ? 1 : 0);
+#endif
             }
         } else {
             clock += dt;
@@ -662,6 +697,17 @@ void soundExit() {
     for (Recording& s : samples) { if (s.data) linearFree(s.data); s = {}; }
 }
 
+#ifdef EMBER
+static float wispX, wispZ, wispLoud;
+void soundWispAt(float x, float z) { wispX = x; wispZ = z; }
+void soundWisp(WispSound sound) {
+    if (!ready) return;
+    static const float loud[] = {0.16f, 0.2f, 0.3f, 0.6f};
+    wispLoud = loud[sound];
+    play(kWispVoice, kRing + sound, false, 1);
+}
+#endif
+
 void soundUpdate(float x, float z, float yaw, float walked, float dt) {
     if (!ready) return;
     const Season& season = forest.season;
@@ -689,8 +735,15 @@ void soundUpdate(float x, float z, float yaw, float walked, float dt) {
     toward(kRiverVoice, river * sqrtf(0.5f - 0.42f * side), river * sqrtf(0.5f + 0.42f * side));
 
 #ifdef EMBER
-    float fx = fire.base.x - x, fz = fire.base.z - z, away2 = fx * fx + fz * fz;
-    float roar = 0.8f * fire.level / (1 + away2 * 0.09f), aside = (fx * cosf(yaw) - fz * sinf(yaw)) / sqrtf(away2 + 0.6f);
+    V burning = firePlace();
+    float fx = burning.x - x, fz = burning.z - z;
+    fx -= kTile * floorf(fx / kTile + 0.5f); fz -= kTile * floorf(fz / kTile + 0.5f);
+    float away2 = fx * fx + fz * fz;
+    float roar = 0.8f * (wisp.traced ? 0 : fire.level) / (1 + away2 * 0.09f), aside = (fx * cosf(yaw) - fz * sinf(yaw)) / sqrtf(away2 + 0.6f);
+    float wx = wispX - x, wz = wispZ - z;
+    wx -= kTile * floorf(wx / kTile + 0.5f); wz -= kTile * floorf(wz / kTile + 0.5f);
+    float wispFar2 = wx * wx + wz * wz;
+    setPlace(kWispVoice, wispLoud / (1 + wispFar2 * 0.012f), (wx * cosf(yaw) - wz * sinf(yaw)) / sqrtf(wispFar2 + 0.6f));
     toward(kFireVoice, roar * sqrtf(0.5f - 0.42f * aside), roar * sqrtf(0.5f + 0.42f * aside));
 #endif
     float crickets = 0.085f * clamp01(night * 1.6f - 0.4f) * (1 - snow) * (season.litterAmount > 0.5f ? 0.5f : 1);

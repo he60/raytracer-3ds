@@ -10,10 +10,13 @@ constexpr float kFireLow = 1;     // height up to which points use the first lis
 constexpr int kFireEntries = 32, kFireRays = 256;
 
 struct Fire {
+    V place = {0, 0, 0};          // the ashes, always
     V base = {0, 0, 0};           // on the ground, in the copy of the forest next to the eye
     V light = {0, 0, 0};          // where the light comes from now
     V color = {0, 0, 0};
     float level = 1;              // 0 = out
+    float power = 1;              // of the light: the level, or that of the Wisp
+    float direct = 1, mirrored = 1; // share of the light on what is seen directly, and on what is seen in the river
     float time = 0;
     bool shadows = true;
     struct { float x, z, tall; } tongues[4]; // of the flames: where they stand, and how high they reach now
@@ -27,6 +30,14 @@ struct Fire {
     float reach[kFireRays + 1];   // how far the light gets between the trunks, for the glow in the air
 };
 extern Fire fire;
+
+// The last spark of the fire. Until the fire burns, its light is the one that is traced, with all shadows.
+struct Wisp {
+    V at = {0, 0, 0};
+    float real = 0, mirrored = 0; // brightness, and that of its image in the river: at first it has only an image
+    bool traced = false;
+};
+extern Wisp wisp;
 
 V firePlace();                    // chosen by the shape of the river
 void buildFire();                 // after the forest has grown
@@ -59,7 +70,7 @@ V fireLight(V p, V n, V d, float wrap, float glow, float bump, uint32_t& rays);
 inline V flames(V o, V d, float limit) {
     float x = fire.base.x - o.x, z = fire.base.z - o.z, flat2 = d.x * d.x + d.z * d.z + 1e-9f;
     float along = x * d.x + z * d.z, side = x * d.z - z * d.x;
-    if (along <= 0 || side * side > 0.36f * flat2 || fire.level <= 0) return {0, 0, 0};
+    if (along <= 0 || side * side > 0.36f * flat2 || fire.level <= 0 || wisp.traced) return {0, 0, 0};
     float t = along / flat2, y = o.y + d.y * t;
     if (y < 0 || y > 1.6f || t > limit + 0.2f) return {0, 0, 0};
     side /= sqrtf(flat2);

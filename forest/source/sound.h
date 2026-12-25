@@ -12,6 +12,13 @@ void soundExit();
 // To call for each frame. walked: meters since the start.
 void soundUpdate(float x, float z, float yaw, float walked, float dt);
 
+#ifdef EMBER
+extern volatile int soundMusic;  // the piece to play next, or -1 for none
+enum WispSound { kWispRings, kWispLaughs, kWispRises, kFireCatches };
+void soundWisp(WispSound sound);
+void soundWispAt(float x, float z);
+#endif
+
 #ifdef AUTOTEST
 int soundSample(int index, const int16_t*& data, float& rate, const char*& name); // samples, or 0 after the last one
 bool soundPiece(int index); // plays only this piece of music, false if there is none

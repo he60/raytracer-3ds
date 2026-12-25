@@ -1,13 +1,16 @@
-// Ember, first step: a campfire in the night forest, to look at and to measure. See STORY.md for the plan.
+// Ember: the program around the story. Screens, buttons, texts and saving. See STORY.md for the plan.
 #include <3ds.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "engine.h"
 #include "fire.h"
 #include "sound.h"
+#include "story.h"
+#include "text.h"
 
 extern "C" { u32 __stacksize__ = 64 * 1024; } // the main thread traces too
 
@@ -49,7 +52,7 @@ void darkNight() {
     forest.saturation = 1.15f;
 }
 
-float toward(float x, float z, V to) { return atan2f(-(to.x - x), -(to.z - z)); } // yaw
+[[maybe_unused]] float toward(float x, float z, V to) { return atan2f(-(to.x - x), -(to.z - z)); } // yaw
 
 #ifdef AUTOTEST
 uint32_t image[2][kWidth * kHeight];
@@ -248,93 +251,338 @@ void autotest() {
     fprintf(log, "done\n");
     fclose(log);
 }
+#endif
+
+// ---- Texts. Each is drawn once, and then only its brightness changes.
+struct Label {
+    Canvas canvas;
+    const char* shown = nullptr;
+    float light = 0;
+    void init(int width, int height) { canvas = {width, height, (uint8_t*)malloc(width * height)}; canvas.clear(); }
+    // The old text goes before the new one comes. True when something changed.
+    bool update(const char* wanted, float dt, float y, float scale) {
+        float before = light;
+        if (wanted != shown) {
+            light -= dt * 3;
+            if (light > 0) return true;
+            light = 0;
+            shown = wanted;
+            canvas.clear();
+            if (shown) textDraw(canvas, canvas.width * 0.5f, y, scale, 0.4f, shown);
+            return true;
+        }
+        if (shown) light = fminf(1, light + dt * 1.6f);
+        return light != before;
+    }
+};
+Label words, action, title;
+
+// The lower screen: rows of a label on black.
+[[maybe_unused]] void showLabel(const Label& l, int top, V color) {
+    u16 w, h;
+    u16* fb = (u16*)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &w, &h);
+    u16 shades[256];
+    float light = l.light * l.light * (3 - 2 * l.light);
+    for (int i = 0; i < 256; i++) {
+        float a = i * light;
+        shades[i] = (u16)((int)(color.x * a) >> 3 << 11 | (int)(color.y * a) >> 2 << 5 | (int)(color.z * a) >> 3);
+    }
+    for (int y = 0; y < l.canvas.height; y++)
+        for (int x = 0; x < l.canvas.width; x++) fb[x * 240 + 239 - (y + top)] = shades[l.canvas.cover[y * l.canvas.width + x]];
+    GSPGPU_FlushDataCache(fb, 320 * 240 * 2);
+}
+
+// The name of the game over the picture, with a glow like embers.
+void drawTitle(uint32_t* fb, float light, float time) {
+    const Canvas& c = title.canvas;
+    for (int y = 0; y < c.height; y++)
+        for (int x = 0; x < c.width; x++) {
+            int a = c.cover[y * c.width + x];
+            if (!a) continue;
+            float hot = light * a * (0.75f + 0.25f * noise(x * 0.09f, y * 0.12f + time * 1.1f)), down = (float)y / c.height;
+            uint32_t& p = fb[x * kHeight + kHeight - 1 - (y + 62)];
+            int add[3] = {(int)(hot * 1.1f), (int)(hot * (0.86f - 0.5f * down)), (int)(hot * (0.62f - 0.55f * down))};
+            uint32_t out = 0xFF;
+            for (int k = 0; k < 3; k++) { int v = (p >> (24 - 8 * k) & 255) + add[k]; out |= (uint32_t)(v > 255 ? 255 : v) << (24 - 8 * k); }
+            p = out;
+        }
+}
+void makeTitle() {
+    title.init(kWidth, 80);
+    textDraw(title.canvas, kWidth * 0.5f, 4, 1.7f, 16, "EMBER");
+    // A soft halo: the letters, spread out and faint.
+    Canvas& c = title.canvas;
+    static uint8_t sharp[kWidth * 80];
+    static uint16_t sums[kWidth * 80];
+    memcpy(sharp, c.cover, sizeof sharp);
+    constexpr int r = 6;
+    for (int y = 0; y < c.height; y++)
+        for (int x = 0; x < c.width; x++) {
+            int sum = 0;
+            for (int k = -r; k <= r; k++) if (x + k >= 0 && x + k < c.width) sum += sharp[y * c.width + x + k] * (r + 1 - abs(k));
+            sums[y * c.width + x] = (uint16_t)(sum / ((r + 1) * (r + 1)));
+        }
+    for (int y = 0; y < c.height; y++)
+        for (int x = 0; x < c.width; x++) {
+            int sum = 0;
+            for (int k = -r; k <= r; k++) if (y + k >= 0 && y + k < c.height) sum += sums[(y + k) * c.width + x] * (r + 1 - abs(k));
+            int halo = sum / ((r + 1) * (r + 1)) / 2, i = y * c.width + x;
+            c.cover[i] = (uint8_t)(sharp[i] > halo ? sharp[i] : halo);
+        }
+}
+
+constexpr const char* kSaveFolder = "sdmc:/3ds/ember";
+constexpr const char* kSavePath = "sdmc:/3ds/ember/save.txt";
+int savedPart() {
+    int part = 0;
+    if (FILE* f = fopen(kSavePath, "r")) { if (fscanf(f, "ember %d", &part) != 1) part = 0; fclose(f); }
+    return part;
+}
+bool savePart(int part) {
+    mkdir("sdmc:/3ds", 0777); mkdir(kSaveFolder, 0777);
+    FILE* f = fopen(kSavePath, "w");
+    if (!f) return false;
+    bool good = fprintf(f, "ember %d\n", part) > 0;
+    return fclose(f) == 0 && good;
+}
+
+// One moment of the game, without the drawing.
+void live(float dt, float time, Player& p, bool act, float walked) {
+    storyUpdate(dt, time, p, act);
+    forest.fade = story.fade;
+    forest.fireflies = story.step >= kBurns ? fminf(1, forest.fireflies + dt * 0.2f) : 0; // no other light until the fire burns
+    moveForest(time);
+    moveFire(time, {p.x, story.eye, p.z});
+    soundUpdate(p.x, p.z, p.yaw, walked, dt);
+}
+
+#ifdef AUTOTEST
+// Single points much brighter than everything around them: holes in the picture.
+int countDots(const uint32_t* fb, int* where) {
+    auto light = [&](int x, int y) { uint32_t p = fb[x * kHeight + y]; return (int)((p >> 24) + (p >> 16 & 255) + (p >> 8 & 255)); };
+    int count = 0;
+    for (int x = 1; x < kWidth - 1; x++)
+        for (int y = 1; y < kHeight - 1; y++) {
+            int here = light(x, y), around = 0;
+            if (here < 450) continue;
+            for (int k = 0; k < 9; k++) if (k != 4 && light(x + k % 3 - 1, y + k / 3 - 1) > here - 250) around++;
+            if (around > 2) continue;
+            if (!count++) *where = x * 1000 + kHeight - 1 - y;
+        }
+    return count;
+}
+
+// Plays part 1 from start to end, as a player who follows the light.
+void testStory() {
+    mkdir("sdmc:/ember", 0777);
+    FILE* log = fopen("sdmc:/ember/log.txt", "w");
+    if (!log) return;
+    frame.buffers[0] = image[0]; frame.buffers[1] = image[1];
+    frame.settings = {2, 2, false};
+    soundInit();
+    int before = savedPart();
+    bool saves = savePart(1) && savedPart() == 1;
+    if (before) savePart(before); else { remove(kSavePath); rmdir(kSaveFolder); }
+    fprintf(log, "%s: saving\n", saves ? "ok" : "FAIL");
+    FILE* tape = fopen("sdmc:/ember/story.raw", "wb");
+    static int16_t mix[1280 * 2];
+    int loudest = 0;
+    double power = 0;
+    int mixed = 0;
+    words.init(320, 96); action.init(320, 40); makeTitle();
+    fprintf(log, "%s: letters\n", title.canvas.cover[0] || memchr(title.canvas.cover, 255, kWidth * 80) ? "ok" : "FAIL");
+    Player p;
+    storyBegin(p, false);
+    const float dt = 1 / 25.0f;
+    float time = 1, walked = 0, sum = 0, worst = 0, stepBegan = 0;
+    int shots = 0, pictures = 0, last = -1, waited = 0;
+    float around = 0, side = 1;
+    const char* text = nullptr;
+    for (int i = 0; i < 25 * 240 && story.step != kStays; i++, time += dt) {
+        bool act = story.prompt && ++waited > (AUTOTEST == 4 ? 220 : 40); // a player needs a moment
+        if (act) { fprintf(log, "  [%s]\n", story.prompt); waited = 0; }
+        live(dt, time, p, act, walked);
+        soundMix(mix, 1280, 32000);
+        for (int16_t v : mix) { loudest = abs(v) > loudest ? abs(v) : loudest; power += (double)v * v; }
+        mixed += 2560;
+        if (tape) fwrite(mix, 1, sizeof mix, tape);
+        if (story.text != text) {
+            text = story.text;
+            if (text) { fprintf(log, "  %5.1f s: ", time); for (const char* c = text; *c; c++) fputc(*c == '\n' ? ' ' : *c, log); fputc('\n', log); }
+        }
+        if (story.free) {
+            V to = storyGoal(p);
+            float dx = to.x - p.x, dz = to.z - p.z;
+            dx -= kTile * floorf(dx / kTile + 0.5f); dz -= kTile * floorf(dz / kTile + 0.5f);
+            float away = sqrtf(dx * dx + dz * dz), stop = story.step == kWaits ? 0.3f : story.step == kLeads ? 1.5f : story.step >= kAsks || story.step == kAshes ? 2.2f : 0.5f;
+            V look = story.step >= kSeen && story.step <= kLeads ? wisp.at : to;
+            float lx = look.x - p.x, lz = look.z - p.z;
+            lx -= kTile * floorf(lx / kTile + 0.5f); lz -= kTile * floorf(lz / kTile + 0.5f);
+            float turn = atan2f(-lx, -lz) - p.yaw;
+            p.yaw += (turn - 6.2831853f * floorf(turn / 6.2831853f + 0.5f)) * 0.1f;
+            p.pitch += ((story.step >= kSeen && story.step <= kRises ? 0.22f : 0.08f) - p.pitch) * 0.1f;
+            if (away > stop) { 
+                float step = 2.2f * dt / away, wx = dx * step, wz = dz * step, fromX = p.x, fromZ = p.z;
+                if (around > 0) { around -= dt; float swap = wx; wx = -wz * side; wz = swap * side; } // past something in the way
+                p.x += wx; p.z += wz; walked += 2.2f * dt;
+                walk(p.x, p.z);
+                float mx = p.x - fromX, mz = p.z - fromZ;
+                if (around <= 0 && mx * mx + mz * mz < 0.0025f * 0.6f) { around = 0.9f; side = -side; }
+            }
+        }
+        bool begins = story.step != last;
+        if (begins) {
+            if (last >= 0) fprintf(log, "%-7s %5.1f s, %.1f ms on average, %.1f at worst, sound %.1f%%\n", kStepNames[last], time - stepBegan, pictures ? sum / pictures : 0, worst, sqrt(power / (mixed + 1)) / 327.67);
+            power = 0; mixed = 0;
+            last = story.step; stepBegan = time; sum = worst = 0; pictures = 0; waited = 0;
+            fflush(log);
+        }
+        float in = time - stepBegan;
+        static const float moments[] = {0.8f, 3, 4.6f, 9};
+        bool shot = false;
+        for (float m : moments) shot |= in >= m && in - dt < m;
+        if (i % 500 == 0 && in > 30) fprintf(log, "  stuck? player %.1f %.1f, wisp %.1f %.1f, fire %.1f %.1f, path %.1f\n", p.x, p.z, wisp.at.x, wisp.at.z, firePlace().x, firePlace().z, riverCenter(p.x) + kPathOffset);
+        if (!shot && i % 25) continue;
+        moveSparks({p.x, story.eye, p.z}, {0, 0, -1}); // the trail needs more than one moment
+        float ms = draw({p.x, story.eye, p.z}, p.yaw, p.pitch, 0);
+        int w = 0, n = countDots(image[0], &w);
+        if (n) fprintf(log, "  dots: %d in %s at %.2f s, first at %d,%d\n", n, kStepNames[story.step], in, w / 1000, w % 1000);
+        sum += ms; worst = fmaxf(worst, ms); pictures++;
+        if (shot) { char path[64]; snprintf(path, sizeof path, "sdmc:/ember/story%02d-%s.bmp", shots++, kStepNames[story.step]); saveBmp(path, image[0]); }
+    }
+    if (tape) fclose(tape);
+    fprintf(log, "%s: sound, loudest %d%%\n", loudest < 32767 ? "ok" : "FAIL", loudest * 100 / 32767);
+    fprintf(log, "%s: played to the end in %.0f s, %.0f m walked, %d pictures\n", story.step == kStays && story.finished ? "ok" : "FAIL", time, walked, shots);
+    storyBegin(p, false);
+    story.eye = 1.6f; forest.fade = 0.75f; forest.fireflies = 0;
+    moveFire(time, {p.x, 1.6f, p.z});
+    for (int q = 0; q < 3; q++) {
+        int views = 0, all = 0, most = 0, where = 0;
+        float at = 0;
+        frame.settings = {q, 2, false};
+        for (float yaw = 1.65f; yaw < 2.16f; yaw += 0.02f) {
+            draw({p.x, 1.6f, p.z}, yaw, -0.12f, 0);
+            int w = 0, n = countDots(image[0], &w);
+            views++; all += n;
+            if (n > most) { most = n; at = yaw; where = w; }
+        }
+        fprintf(log, "dots on the title, quality %d: %d in %d views, most %d at yaw %.2f, first at %d,%d\n", q, all, views, most, at, where / 1000, where % 1000);
+        draw({p.x, 1.6f, p.z}, most ? at : 1.9f, -0.12f, 0);
+        char path[64]; snprintf(path, sizeof path, "sdmc:/ember/story9%d-dots.bmp", q); saveBmp(path, image[0]);
+    }
+    frame.settings = {2, 2, false};
+    p.yaw = 1.2f; forest.fade = 0.7f; story.eye = 1.6f;
+    moveFire(time, {p.x, 1.6f, p.z});
+    draw({p.x, 1.6f, p.z}, 1.9f, -0.12f, 0);
+    drawTitle(image[0], 1, 3);
+    saveBmp("sdmc:/ember/title.bmp", image[0]);
+    fprintf(log, "%s: every list was long enough (%d dropped)\ndone\n", forest.dropped ? "FAIL" : "ok", forest.dropped);
+    fclose(log);
+}
 #else
 
+
 void play(bool isNew) {
-    V f = firePlace();
-    float x = f.x - 9, z = riverCenter(f.x - 9) + kPathOffset, yaw = toward(x, z, f), pitch = 0;
-    float time = 0, steps = 0, sumMs = 0, sumFrame = 0, level = 1;
-    int choice = -1, quality = isNew ? 2 : 0, slow = 0, quick = 0, shown = 0;
-    bool burning = true, showRays = false;
+    consoleClear();
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    u16 bw, bh;
+    memset(gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &bw, &bh), 0, 320 * 240 * 2);
+    words.init(320, 96); action.init(320, 40); makeTitle();
+    Label info;
+    info.init(320, 20);
+    bool sound = soundInit(), stick = isNew && R_SUCCEEDED(irrstInit());
+    Player p;
+    storyBegin(p, false);
+    float px = p.x, pz = p.z;
+    int part = savedPart(), choice = -1, quality = isNew ? 2 : 0, slow = 0, quick = 0, shown = 0;
+    bool onTitle = true, leaving = false, continues = false, showInfo = false, saved = part > 0;
+    float time = 0, steps = 0, titleLight = 0, sumFrame = 0;
+    char line[64] = "";
     touchPosition last = {0, 0};
-    bool sound = soundInit();
-    bool stick = isNew && R_SUCCEEDED(irrstInit());
-    printf("\x1b[2J\x1b[1;1H\x1b[31mEMBER\x1b[0m  campfire test, %d cores (%d%%)", workerCount, systemShare);
-    printf("\x1b[14;1HCircle Pad       walk");
-    printf("\x1b[15;1HTouch, D-Pad%s  look around", isNew ? ", C" : "   ");
-    printf("\x1b[16;1HA                fire on / off");
-    printf("\x1b[17;1HB                its shadows on / off");
-    printf("\x1b[18;1HX                quality");
-    printf("\x1b[19;1HY                show the rays");
-    printf("\x1b[20;1HL / R            season");
-    printf("\x1b[21;1H3D slider        depth (off = faster)");
-    if (!sound) printf("\x1b[25;1HNo sound: /3ds/dspfirm.cdc is missing");
-    printf("\x1b[28;1HSTART            exit");
-    int season = 0;
     u64 before = svcGetSystemTick();
     while (aptMainLoop()) {
         u64 now = svcGetSystemTick();
         float dt = (float)((now - before) / CPU_TICKS_PER_MSEC) / 1000;
         before = now;
-        sumFrame += dt * 1000;
-        if (dt > 0.2f) dt = 0.2f;
+        sumFrame += dt;
+        if (dt > 0.1f) dt = 0.1f;
+        time += dt;
         hidScanInput();
         u32 down = hidKeysDown(), held = hidKeysHeld();
         if (down & KEY_START) break;
-        if (down & KEY_A) burning = !burning;
-        if (down & KEY_B) fire.shadows = !fire.shadows;
         if (down & KEY_X) { if (++choice == kQualityCount) choice = -1; slow = quick = 0; }
-        if (down & KEY_Y) showRays = !showRays;
-        if (down & KEY_R) season = (season + 1) % kSeasonCount;
-        if (down & KEY_L) season = (season + kSeasonCount - 1) % kSeasonCount;
-        forest.season = kSeasons[season];
+        if (down & KEY_SELECT) { showInfo = !showInfo; info.shown = nullptr; info.canvas.clear(); info.light = 0; showLabel(info, 216, {1, 1, 1}); }
         if (choice >= 0) quality = choice;
         else if (quality == kQualityCount - 1) quality--;
 
-        circlePosition pad, c = {0, 0};
-        hidCircleRead(&pad);
-        if (stick) { irrstScanInput(); irrstCstickRead(&c); }
-        float turn = 0, tilt = 0;
-        if (abs(c.dx) > 15) turn += c.dx / 100.0f;
-        if (abs(c.dy) > 15) tilt += c.dy / 100.0f;
-        if (held & KEY_DRIGHT) turn += 1;
-        if (held & KEY_DLEFT) turn -= 1;
-        if (held & KEY_DUP) tilt += 1;
-        if (held & KEY_DDOWN) tilt -= 1;
-        yaw -= turn * dt * 1.8f;
-        pitch -= tilt * dt * 1.2f;
-        touchPosition touch;
-        hidTouchRead(&touch);
-        if ((held & KEY_TOUCH) && !(down & KEY_TOUCH)) {
-            yaw -= (touch.px - last.px) * 0.008f;
-            pitch += (touch.py - last.py) * 0.006f;
+        const char *text = nullptr, *prompt = nullptr;
+        if (onTitle) { // the camera turns slowly at the cold fire
+            forest.fade = 0.75f * titleLight;
+            titleLight = leaving ? fmaxf(0, titleLight - dt * 0.7f) : fminf(1, titleLight + dt * 0.4f);
+            p = {px, pz, 1.9f + 0.25f * sinf(time * 0.07f), -0.12f};
+            forest.fireflies = 0;
+            soundMusic = -1;
+            moveForest(time);
+            moveFire(time, {p.x, 1.6f, p.z});
+            soundUpdate(p.x, p.z, p.yaw, 0, dt);
+            if (!leaving) {
+                prompt = part ? "A  Return to the fire\nY  Begin again" : "A  Begin";
+                if (!sound) text = "No sound: /3ds/dspfirm.cdc is missing";
+                if (titleLight > 0.5f && (down & (KEY_A | KEY_Y))) { leaving = true; continues = part && (down & KEY_A); }
+            } else if (titleLight <= 0) {
+                onTitle = false;
+                storyBegin(p, continues);
+                steps = 0;
+            }
+        } else {
+            if (story.free) {
+                circlePosition pad, c = {0, 0};
+                hidCircleRead(&pad);
+                if (stick) { irrstScanInput(); irrstCstickRead(&c); }
+                float turn = 0, tilt = 0;
+                if (abs(c.dx) > 15) turn += c.dx / 100.0f;
+                if (abs(c.dy) > 15) tilt += c.dy / 100.0f;
+                if (held & KEY_DRIGHT) turn += 1;
+                if (held & KEY_DLEFT) turn -= 1;
+                if (held & KEY_DUP) tilt += 1;
+                if (held & KEY_DDOWN) tilt -= 1;
+                p.yaw -= turn * dt * 1.8f;
+                p.pitch -= tilt * dt * 1.2f;
+                touchPosition touch;
+                hidTouchRead(&touch);
+                if ((held & KEY_TOUCH) && !(down & KEY_TOUCH)) {
+                    p.yaw -= (touch.px - last.px) * 0.008f;
+                    p.pitch += (touch.py - last.py) * 0.006f;
+                }
+                last = touch;
+                p.yaw = fmodf(p.yaw, 6.2831853f);
+                p.pitch = fminf(fmaxf(p.pitch, -1.1f), 0.9f);
+                float walkX = abs(pad.dx) > 20 ? pad.dx / 150.0f : 0, walkZ = abs(pad.dy) > 20 ? pad.dy / 150.0f : 0;
+                float speed = 2.4f * dt, sy = sinf(p.yaw), cy = cosf(p.yaw);
+                p.x += (walkX * cy - walkZ * sy) * speed;
+                p.z += (-walkX * sy - walkZ * cy) * speed;
+                steps += sqrtf(walkX * walkX + walkZ * walkZ) * speed;
+                walk(p.x, p.z);
+            }
+            live(dt, time, p, down & KEY_A, steps);
+            text = story.text;
+            prompt = story.prompt;
+            if (story.finished && !saved) { saved = savePart(1); part = 1; story.finished = false; }
         }
-        last = touch;
-        yaw = fmodf(yaw, 6.2831853f);
-        pitch = fminf(fmaxf(pitch, -1.1f), 0.9f);
-        float walkX = abs(pad.dx) > 20 ? pad.dx / 150.0f : 0, walkZ = abs(pad.dy) > 20 ? pad.dy / 150.0f : 0;
-        float speed = 2.4f * dt, sy = sinf(yaw), cy = cosf(yaw);
-        x += (walkX * cy - walkZ * sy) * speed;
-        z += (-walkX * sy - walkZ * cy) * speed;
-        steps += sqrtf(walkX * walkX + walkZ * walkZ) * speed;
-        walk(x, z);
+        if (words.update(text, dt, 8, 0.62f)) showLabel(words, 72, {0.95f, 0.88f, 0.76f});
+        if (action.update(prompt, dt, 2, 0.5f)) showLabel(action, 172, {0.95f, 0.55f, 0.22f});
 
-        time += dt;
-        level += ((burning ? 1 : 0) - level) * fminf(1, dt * 1.5f); // catches and dies slowly
-        fire.level = level < 0.01f ? 0 : level;
-        V head = {x, kEyeHeight + 0.025f * sinf(steps * 5), z};
-        moveForest(time);
-        moveFire(time, head);
-        soundUpdate(x, z, yaw, steps, dt);
+        V head = {p.x, (onTitle ? 1.6f : story.eye) + 0.025f * sinf(steps * 5), p.z};
 #ifdef DEPTH
         float depth = DEPTH;
 #else
         float depth = osGet3DSliderState();
 #endif
-        frame.settings = {quality, quality > 0 ? 2 : 1, showRays};
+        frame.settings = {quality, quality > 0 ? 2 : 1, false};
         frame.buffers[0] = screen.views[screen.drawing][0];
         frame.buffers[1] = screen.views[screen.drawing][1];
-        float ms = draw(head, yaw, pitch, depth);
+        float ms = draw(head, p.yaw, p.pitch, depth);
+        if (onTitle) for (int e = 0; e < (depth > 0.01f ? 2 : 1); e++) drawTitle(frame.buffers[e], titleLight * titleLight, time);
         screen.show(depth > 0.01f);
         if (choice < 0) { // keep between about 14 and 40 frames per second
             slow = ms > 72 ? slow + 1 : 0;
@@ -342,17 +590,15 @@ void play(bool isNew) {
             if (slow >= 4 && quality > 0) { quality--; slow = 0; }
             if (quick >= 30 && quality < kQualityCount - 2) { quality++; quick = 0; }
         }
-        sumMs += ms;
-        if (++shown == 15) {
-            uint32_t rays, pixels;
-            countRays(rays, pixels);
-            printf("\x1b[3;1HQuality      %s%s\x1b[K", kQualityNames[quality], choice < 0 ? " (auto)" : "");
-            printf("\x1b[4;1H\x1b[33mSpeed        %.1f FPS\x1b[0m\x1b[K", 1000 * shown / sumFrame);
-            printf("\x1b[5;1HTracing      %.1f ms per frame\x1b[K", sumMs / shown);
-            printf("\x1b[6;1HRays         %.0f thousand per frame\x1b[K", rays / 1000.0f);
-            printf("\x1b[7;1HFire         %s\x1b[K", !burning ? "out" : fire.shadows ? "burning" : "burning, no shadows");
-            printf("\x1b[8;1HSeason       %s\x1b[K", forest.season.name);
-            shown = 0; sumMs = sumFrame = 0;
+        if (++shown == 20) {
+            if (showInfo) {
+                snprintf(line, sizeof line, "%s%s   %.1f FPS   %.0f ms", kQualityNames[quality], choice < 0 ? " (auto)" : "", shown / sumFrame, ms);
+                info.canvas.clear();
+                textDraw(info.canvas, 160, 1, 0.42f, 0, line);
+                info.light = 1;
+                showLabel(info, 216, {0.4f, 0.4f, 0.45f});
+            }
+            shown = 0; sumFrame = 0;
         }
     }
     soundExit();
@@ -373,8 +619,10 @@ int main() {
     moveForest(0);
     traceAllShafts(); // the moon does not move yet
 #ifdef AUTOTEST
-    autotest();
+    textInit();
+    if (AUTOTEST >= 3) testStory(); else autotest();
 #else
+    textInit();
     if (screen.init()) play(isNew);
 #endif
     engineExit();
