@@ -3,7 +3,8 @@
 #include "forest.h"
 
 enum Step {
-    kAsleep, kAshes, kDark, kSeen, kCalls, kWaits, kRises, kLeads, kAsks, kDives, kBurns, kSits, kEnd, kStays, kStepCount
+    kAsleep, kAshes, kDark, kSeen, kCalls, kWaits, kRises, kLeads, kAsks, kDives, kBurns, kSits, kEnd, kStays,
+    kCarries, kReads, kFigure, kFollows, kStones, kHours, kDigs, kFound, kReturns, kFeeds, kSnows, kEnd2, kWinter, kStepCount
 };
 extern const char* const kStepNames[kStepCount];
 
@@ -17,10 +18,12 @@ struct Story {
     const char* prompt = nullptr; // what A does now
     float fade = 0, eye = 1.6f;   // brightness of the picture, height of the head
     bool free = false;            // the player can walk and look
-    bool finished = false;        // part 1, to be saved
+    int finished = 0;             // the part that is done, to be saved
+    float turn = 0;               // set by the program: 1 while R is held, -1 for L
+    float sparks = 1;             // how many fireflies are awake
 };
 extern Story story;
 
-void storyBegin(Player& p, bool burning); // burning: from the saved fire
+void storyBegin(Player& p, int part); // part: how many are done, from the saved fire
 void storyUpdate(float dt, float time, Player& p, bool act);
 V storyGoal(const Player& p);      // where to go now; the test plays with it

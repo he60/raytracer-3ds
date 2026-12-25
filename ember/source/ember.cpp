@@ -4,11 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "engine.h"
 #include "fire.h"
 #include "sound.h"
+#include "stones.h"
 #include "story.h"
 #include "text.h"
 
@@ -21,7 +23,7 @@ extern int skip;
 
 namespace {
 
-constexpr float kEyeHeight = 1.6f, kNight = 3;
+constexpr float kEyeHeight = 1.6f;
 
 float paintMs;
 float partMs[3]; // of the last picture: before the rays, rays, small lights
@@ -41,15 +43,6 @@ float draw(V head, float yaw, float pitch, float depth) { // returns millisecond
         for (int e = 0; e < views; e++) drawSparks(e, frame.cameras[e], frame.buffers[e]);
     partMs[2] = (float)((svcGetSystemTick() - traced) / CPU_TICKS_PER_MSEC);
     return (float)((svcGetSystemTick() - begin) / CPU_TICKS_PER_MSEC);
-}
-
-// Darker than in Ray Forest, so that the fire counts.
-void darkNight() {
-    setLight(kNight);
-    Light& l = forest.light;
-    l.ambient = l.ambient * 0.5f; l.sunColor = l.sunColor * 0.7f; l.beam = l.beam * 0.6f;
-    l.skyLow = l.skyLow * 0.5f; l.skyHigh = l.skyHigh * 0.6f;
-    forest.saturation = 1.15f;
 }
 
 [[maybe_unused]] float toward(float x, float z, V to) { return atan2f(-(to.x - x), -(to.z - z)); } // yaw
@@ -78,7 +71,7 @@ void testShadows(FILE* log) {
         }
         float a = rand() % 6283 * 0.001f, r = 0.3f + rand() % 2500 * 0.01f;
         V p = fire.base + V{cosf(a) * r, rand() % 3 ? 0.0f : rand() % 800 * 0.01f, sinf(a) * r};
-        float quick = throughToFire(p), full = throughThings(p, all, count);
+        float quick = throughToFire(fire, p), full = throughThings(fire, p, all, count);
         wrong += fabsf(quick - full) > 0.03f;
         dark += full < 0.5f;
     }
@@ -350,9 +343,13 @@ bool savePart(int part) {
 void live(float dt, float time, Player& p, bool act, float walked) {
     storyUpdate(dt, time, p, act);
     forest.fade = story.fade;
-    forest.fireflies = story.step >= kBurns ? fminf(1, forest.fireflies + dt * 0.2f) : 0; // no other light until the fire burns
+    float awake = story.step >= kBurns ? story.sparks : 0; // no other light until the fire burns
+    forest.fireflies = story.step < kBurns ? 0 : forest.fireflies + fminf(fmaxf(awake - forest.fireflies, -dt * 0.5f), dt * 0.2f);
+    moveMoon();
     moveForest(time);
+    planShafts(story.turn != 0 ? 10 : 6);
     moveFire(time, {p.x, story.eye, p.z});
+    moveTorch(time, {p.x, story.eye, p.z}, p.yaw);
     soundUpdate(p.x, p.z, p.yaw, walked, dt);
 }
 
@@ -372,19 +369,22 @@ int countDots(const uint32_t* fb, int* where) {
     return count;
 }
 
-// Plays part 1 from start to end, as a player who follows the light.
+// Plays a part from start to end, as a player who follows the light. 3 and 4: part 1, 5 and 6: part 2, each in both directions.
 void testStory() {
     mkdir("sdmc:/ember", 0777);
-    FILE* log = fopen("sdmc:/ember/log.txt", "w");
+    const std::string folder = "sdmc:/ember/t" + std::to_string(AUTOTEST) + "/"; // several tests can run at the same time
+    mkdir(folder.c_str(), 0777);
+    FILE* log = fopen((folder + "log.txt").c_str(), "w");
     if (!log) return;
+    constexpr int kPart = AUTOTEST >= 5 ? 2 : 1;
     frame.buffers[0] = image[0]; frame.buffers[1] = image[1];
     frame.settings = {2, 2, false};
     soundInit();
     int before = savedPart();
-    bool saves = savePart(1) && savedPart() == 1;
-    if (before) savePart(before); else { remove(kSavePath); rmdir(kSaveFolder); }
+    bool saves = AUTOTEST != 3 || (savePart(1) && savedPart() == 1);
+    if (AUTOTEST == 3 && before) savePart(before); else if (AUTOTEST == 3) { remove(kSavePath); rmdir(kSaveFolder); }
     fprintf(log, "%s: saving\n", saves ? "ok" : "FAIL");
-    FILE* tape = fopen("sdmc:/ember/story.raw", "wb");
+    FILE* tape = fopen((folder + "story.raw").c_str(), "wb");
     static int16_t mix[1280 * 2];
     int loudest = 0;
     double power = 0;
@@ -392,35 +392,51 @@ void testStory() {
     words.init(320, 96); action.init(320, 40); makeTitle();
     fprintf(log, "%s: letters\n", title.canvas.cover[0] || memchr(title.canvas.cover, 255, kWidth * 80) ? "ok" : "FAIL");
     Player p;
-    storyBegin(p, false);
+    storyBegin(p, kPart - 1);
+    if (AUTOTEST == 6) { p.x += 5; walk(p.x, p.z); } // it looks to the fire from the other side
+    int ended = 0;
     const float dt = 1 / 25.0f;
     float time = 1, walked = 0, sum = 0, worst = 0, stepBegan = 0;
     int shots = 0, pictures = 0, last = -1, waited = 0;
     float around = 0, side = 1;
     const char* text = nullptr;
-    for (int i = 0; i < 25 * 240 && story.step != kStays; i++, time += dt) {
+    for (int i = 0; i < 25 * 300 && story.step != (kPart == 1 ? kStays : kWinter); i++, time += dt) {
         bool act = story.prompt && ++waited > (AUTOTEST == 4 ? 220 : 40); // a player needs a moment
         if (act) { fprintf(log, "  [%s]\n", story.prompt); waited = 0; }
-        live(dt, time, p, act, walked);
+        if (story.step == kHours) story.turn = time - stepBegan < 9 ? 0 : moon.hour < 0.3f || (time - stepBegan > 16 && moon.hour < kMoonAim - 0.02f) ? 1 : 0;
+        if (AUTOTEST == 6 && story.step == kHours && time - stepBegan < 12) story.turn = -story.turn;
+        live(dt, time, p, act && story.step != kHours, walked);
+        if (story.finished) ended = story.finished;
         soundMix(mix, 1280, 32000);
         for (int16_t v : mix) { loudest = abs(v) > loudest ? abs(v) : loudest; power += (double)v * v; }
         mixed += 2560;
         if (tape) fwrite(mix, 1, sizeof mix, tape);
         if (story.text != text) {
             text = story.text;
+            if (text) {
+                Canvas& c = words.canvas;
+                c.clear(); textDraw(c, 160, 8, 0.62f, 0.4f, text);
+                bool cut = false;
+                for (int y = 0; y < c.height; y++) for (int x = 0; x < 6; x++) cut |= c.cover[y * 320 + x] || c.cover[y * 320 + 319 - x] || (y > 92 && c.cover[y * 320 + 100 + x * 20]);
+                if (cut) fprintf(log, "FAIL: too long for the screen\n");
+            }
             if (text) { fprintf(log, "  %5.1f s: ", time); for (const char* c = text; *c; c++) fputc(*c == '\n' ? ' ' : *c, log); fputc('\n', log); }
         }
-        if (story.free) {
+        if (story.free && story.step != kFigure) {
             V to = storyGoal(p);
             float dx = to.x - p.x, dz = to.z - p.z;
             dx -= kTile * floorf(dx / kTile + 0.5f); dz -= kTile * floorf(dz / kTile + 0.5f);
-            float away = sqrtf(dx * dx + dz * dz), stop = story.step == kWaits ? 0.3f : story.step == kLeads ? 1.5f : story.step >= kAsks || story.step == kAshes ? 2.2f : 0.5f;
-            V look = story.step >= kSeen && story.step <= kLeads ? wisp.at : to;
+            float away = sqrtf(dx * dx + dz * dz), stop = story.step == kWaits ? 0.3f : story.step == kLeads ? 1.5f : story.step == kReturns || (story.step >= kAsks && story.step <= kStays) || story.step == kAshes ? 2.2f : 0.5f;
+            if (story.step == kDigs) stop = 1.4f;
+            V look = story.step >= kSeen && story.step <= kLeads ? wisp.at : story.step == kHours || story.step == kDigs ? stones.end + V{0, 0, story.step == kHours ? -1.8f : 0} : story.step == kFigure ? shade.at : to;
+            if (story.step == kCarries && away < 2) look = {notes[0].on->x, 0, notes[0].on->z};
+            if (story.step == kStones && away < 2) look = {notes[1].on->x, 0, notes[1].on->z};
+            if ((story.step == kReads && story.since < 3) || story.step == kFound) look = {p.x - sinf(p.yaw), 0, p.z - cosf(p.yaw)};
             float lx = look.x - p.x, lz = look.z - p.z;
             lx -= kTile * floorf(lx / kTile + 0.5f); lz -= kTile * floorf(lz / kTile + 0.5f);
             float turn = atan2f(-lx, -lz) - p.yaw;
             p.yaw += (turn - 6.2831853f * floorf(turn / 6.2831853f + 0.5f)) * 0.1f;
-            p.pitch += ((story.step >= kSeen && story.step <= kRises ? 0.22f : 0.08f) - p.pitch) * 0.1f;
+            p.pitch += ((story.step >= kSeen && story.step <= kRises ? 0.22f : story.step == kHours || story.step == kDigs ? 0.3f : story.step == kFigure ? 0.16f : 0.08f) - p.pitch) * 0.1f;
             if (away > stop) { 
                 float step = 2.2f * dt / away, wx = dx * step, wz = dz * step, fromX = p.x, fromZ = p.z;
                 if (around > 0) { around -= dt; float swap = wx; wx = -wz * side; wz = swap * side; } // past something in the way
@@ -438,22 +454,41 @@ void testStory() {
             fflush(log);
         }
         float in = time - stepBegan;
-        static const float moments[] = {0.8f, 3, 4.6f, 9};
+        static const float moments[] = {0.8f, 3, 4.6f, 7, 9, 12.5f, 14, 16, 18, 20, 22};
         bool shot = false;
         for (float m : moments) shot |= in >= m && in - dt < m;
         if (i % 500 == 0 && in > 30) fprintf(log, "  stuck? player %.1f %.1f, wisp %.1f %.1f, fire %.1f %.1f, path %.1f\n", p.x, p.z, wisp.at.x, wisp.at.z, firePlace().x, firePlace().z, riverCenter(p.x) + kPathOffset);
         if (!shot && i % 25) continue;
         moveSparks({p.x, story.eye, p.z}, {0, 0, -1}); // the trail needs more than one moment
         float ms = draw({p.x, story.eye, p.z}, p.yaw, p.pitch, 0);
+        if (shot && shade.there) { // how much of the picture the Shadow darkens
+            static uint32_t with[kWidth * kHeight];
+            memcpy(with, image[0], sizeof with);
+            shade.there = false; moveForest(time); moveTorch(time, {p.x, story.eye, p.z}, p.yaw);
+            draw({p.x, story.eye, p.z}, p.yaw, p.pitch, 0);
+            shade.there = true; moveForest(time); moveTorch(time, {p.x, story.eye, p.z}, p.yaw);
+            int changed = 0, x0 = 999, x1 = 0, y0 = 999, y1 = 0;
+            for (int x = 0; x < kWidth; x++)
+                for (int y = 0; y < kHeight; y++) {
+                    uint32_t a = with[x * kHeight + y], b = image[0][x * kHeight + y];
+                    if ((int)(b >> 16 & 255) - (int)(a >> 16 & 255) < 20) continue;
+                    changed++;
+                    x0 = x < x0 ? x : x0; x1 = x > x1 ? x : x1; int row = kHeight - 1 - y; y0 = row < y0 ? row : y0; y1 = row > y1 ? row : y1;
+                }
+            memcpy(image[0], with, sizeof with);
+            if (story.step == kFigure && in > 2 && in < 5) fprintf(log, "%s: the Shadow can be seen\n", changed > 2000 ? "ok" : "FAIL");
+            fprintf(log, "  the Shadow darkens %d points at %d..%d, %d..%d (%s, %.1f s), %.1f m away\n", changed, x0, x1, y0, y1, kStepNames[story.step], in, sqrtf(powf(shade.at.x - p.x, 2) + powf(shade.at.z - p.z, 2)));
+        }
         int w = 0, n = countDots(image[0], &w);
         if (n) fprintf(log, "  dots: %d in %s at %.2f s, first at %d,%d\n", n, kStepNames[story.step], in, w / 1000, w % 1000);
         sum += ms; worst = fmaxf(worst, ms); pictures++;
-        if (shot) { char path[64]; snprintf(path, sizeof path, "sdmc:/ember/story%02d-%s.bmp", shots++, kStepNames[story.step]); saveBmp(path, image[0]); }
+        if (shot) { char path[64]; snprintf(path, sizeof path, "%sstory%02d-%s.bmp", folder.c_str(), shots++, kStepNames[story.step]); saveBmp(path, image[0]); }
     }
     if (tape) fclose(tape);
     fprintf(log, "%s: sound, loudest %d%%\n", loudest < 32767 ? "ok" : "FAIL", loudest * 100 / 32767);
-    fprintf(log, "%s: played to the end in %.0f s, %.0f m walked, %d pictures\n", story.step == kStays && story.finished ? "ok" : "FAIL", time, walked, shots);
-    storyBegin(p, false);
+    fprintf(log, "%s: played to the end in %.0f s, %.0f m walked, %d pictures\n", story.step == (kPart == 1 ? kStays : kWinter) && ended == kPart ? "ok" : "FAIL", time, walked, shots);
+    if (AUTOTEST != 3) { fprintf(log, "%s: every list was long enough (%d dropped)\ndone\n", forest.dropped ? "FAIL" : "ok", forest.dropped); fclose(log); return; }
+    storyBegin(p, 0);
     story.eye = 1.6f; forest.fade = 0.75f; forest.fireflies = 0;
     moveFire(time, {p.x, 1.6f, p.z});
     for (int q = 0; q < 3; q++) {
@@ -468,14 +503,14 @@ void testStory() {
         }
         fprintf(log, "dots on the title, quality %d: %d in %d views, most %d at yaw %.2f, first at %d,%d\n", q, all, views, most, at, where / 1000, where % 1000);
         draw({p.x, 1.6f, p.z}, most ? at : 1.9f, -0.12f, 0);
-        char path[64]; snprintf(path, sizeof path, "sdmc:/ember/story9%d-dots.bmp", q); saveBmp(path, image[0]);
+        char path[64]; snprintf(path, sizeof path, "%sstory9%d-dots.bmp", folder.c_str(), q); saveBmp(path, image[0]);
     }
     frame.settings = {2, 2, false};
     p.yaw = 1.2f; forest.fade = 0.7f; story.eye = 1.6f;
     moveFire(time, {p.x, 1.6f, p.z});
     draw({p.x, 1.6f, p.z}, 1.9f, -0.12f, 0);
     drawTitle(image[0], 1, 3);
-    saveBmp("sdmc:/ember/title.bmp", image[0]);
+    saveBmp((folder + "title.bmp").c_str(), image[0]);
     fprintf(log, "%s: every list was long enough (%d dropped)\ndone\n", forest.dropped ? "FAIL" : "ok", forest.dropped);
     fclose(log);
 }
@@ -492,10 +527,10 @@ void play(bool isNew) {
     info.init(320, 20);
     bool sound = soundInit(), stick = isNew && R_SUCCEEDED(irrstInit());
     Player p;
-    storyBegin(p, false);
+    storyBegin(p, 0);
     float px = p.x, pz = p.z;
     int part = savedPart(), choice = -1, quality = isNew ? 2 : 0, slow = 0, quick = 0, shown = 0;
-    bool onTitle = true, leaving = false, continues = false, showInfo = false, saved = part > 0;
+    bool onTitle = true, leaving = false, continues = false, showInfo = false;
     float time = 0, steps = 0, titleLight = 0, sumFrame = 0;
     char line[64] = "";
     touchPosition last = {0, 0};
@@ -531,7 +566,7 @@ void play(bool isNew) {
                 if (titleLight > 0.5f && (down & (KEY_A | KEY_Y))) { leaving = true; continues = part && (down & KEY_A); }
             } else if (titleLight <= 0) {
                 onTitle = false;
-                storyBegin(p, continues);
+                storyBegin(p, continues ? part : 0);
                 steps = 0;
             }
         } else {
@@ -564,10 +599,12 @@ void play(bool isNew) {
                 steps += sqrtf(walkX * walkX + walkZ * walkZ) * speed;
                 walk(p.x, p.z);
             }
+            story.turn = (held & KEY_R ? 1 : 0) - (held & KEY_L ? 1 : 0);
             live(dt, time, p, down & KEY_A, steps);
             text = story.text;
             prompt = story.prompt;
-            if (story.finished && !saved) { saved = savePart(1); part = 1; story.finished = false; }
+            if (story.finished > part) savePart(part = story.finished);
+            story.finished = 0;
         }
         if (words.update(text, dt, 8, 0.62f)) showLabel(words, 72, {0.95f, 0.88f, 0.76f});
         if (action.update(prompt, dt, 2, 0.5f)) showLabel(action, 172, {0.95f, 0.55f, 0.22f});
@@ -615,9 +652,9 @@ int main() {
     u64 begun = svcGetSystemTick();
     paintSkins();
     paintMs = (float)((svcGetSystemTick() - begun) / CPU_TICKS_PER_MSEC);
-    darkNight();
+    moveMoon();
     moveForest(0);
-    traceAllShafts(); // the moon does not move yet
+    traceAllShafts();
 #ifdef AUTOTEST
     textInit();
     if (AUTOTEST >= 3) testStory(); else autotest();

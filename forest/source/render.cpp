@@ -6,6 +6,7 @@
 #include "shading.h"
 #ifdef EMBER // the game in ../ember, which has a campfire
 #include "fire.h"
+#include "stones.h"
 #endif
 
 #ifdef AUTOTEST
@@ -32,7 +33,7 @@ constexpr int kTileHeight = 16, kTiles = kHeight / kTileHeight;
 constexpr int kSlices = 10;                       // steps of the air along a ray
 constexpr int kNodeWidth = 8, kNodeHeight = 16;   // pixels between two such rays
 #ifdef EMBER
-constexpr float kExactShadows = 4;                // the moon is weak; the fire gets these rays
+#define kExactShadows forest.exact // the moon is weak; the fire gets these rays
 #else
 constexpr float kExactShadows = 9;                // farther, the map of sunbeams is good enough
 #endif
@@ -424,7 +425,8 @@ struct Tracer {
 #ifdef EMBER
         V sum = {0, 0, 0};
         float share = reflected ? fire.mirrored : fire.direct;
-        if (share > 0) sum = fireLight(p + n * 0.04f, n, d, wrap, glow, bump, w.rays) * share;
+        if (share > 0) sum = fireLight(fire, p + n * 0.04f, n, d, wrap, glow, bump, w.rays) * share;
+        if (torch.power > 0) sum = sum + fireLight(torch, p + n * 0.04f, n, d, wrap, glow, bump, w.rays);
 #else
         V sum = {0, 0, 0};
 #endif
@@ -487,6 +489,9 @@ struct Tracer {
         V n = h.n, c;
         float glow = 0, wrap = 0, open = 1; // light through leaves, around corners, and from the sky
         bool trunk = h.part < o.coneCount && (h.part == 0 || o.kind != Kind::Pine);
+#ifdef EMBER
+        trunk = trunk && o.kind != Kind::Rock; // standing stones
+#endif
         float keep = clamp01(1.5f - t * footprint * 9);
         if (o.kind == Kind::Orb) {
             V r = d - n * (2 * dot(d, n));
@@ -504,6 +509,9 @@ struct Tracer {
             else if (o.kind == Kind::Mushroom) c = {0.6f, 0.52f, 0.4f};
             else c = mix({0.05f, 0.032f, 0.022f}, {0.2f, 0.125f, 0.075f}, bark);
             open = 0.55f + 0.45f * clamp01(h.local.y * 1.5f);
+#ifdef EMBER
+            noteAt(&o, h.local, c);
+#endif
             if (s.snow > 0 && bark > 0.55f && n.x < -0.2f) c = mix(c, {0.7f, 0.75f, 0.82f}, 0.7f); // blown on one side
         } else if (o.kind == Kind::Pine) {
             const Cone& k = o.cones[h.part];
@@ -525,6 +533,9 @@ struct Tracer {
             c = V{0.16f, 0.155f, 0.15f} * (0.5f + grain);
             float moss = clamp01((n.y + grain - 1.05f) * 4);
             c = s.snow > 0 ? mix(c, {0.55f, 0.61f, 0.7f}, clamp01((n.y + grain - 0.9f) * 5)) : mix(c, s.moss, moss);
+#ifdef EMBER
+            noteAt(&o, h.local, c);
+#endif
         } else if (o.kind == Kind::Mushroom) {
             float spots = noise(n.x * 9 + o.tint * 99, n.z * 9);
             c = h.back ? V{0.4f, 0.32f, 0.22f} : spots > 0.6f ? V{0.75f, 0.7f, 0.6f} : V{0.55f, 0.03f, 0.015f};
@@ -629,7 +640,7 @@ struct Tracer {
         float t;
         skin = kPlain;
         V c = traceForest(x, y, d, id, t, skin), f = flames(eye, d, t);
-        if (f.x > 0.02f) { id = 6; skin = kPlain; c = c * (1 - 0.3f * clamp01(f.x)) + f; }
+        if (f.x > 0.02f) { id = 6; skin = kPlain; c = c * (1 - (forest.season.snow > 0 ? 0.9f : 0.3f) * clamp01(f.x)) + f; }
         return c;
     }
 #else
@@ -647,8 +658,10 @@ struct Tracer {
         float u, v;
         SkinKind kind;
         if (h.part < o.coneCount) {
+            V paper;
+            if (h.part == 0 && noteAt(&o, h.local, paper)) return 5;
             bool trunk = h.part == 0 || o.kind != Kind::Pine;
-            kind = !trunk ? kSkinNeedles : o.kind == Kind::Birch ? kSkinBirch : kSkinBark;
+            kind = !trunk ? kSkinNeedles : o.kind == Kind::Birch ? kSkinBirch : o.kind == Kind::Rock ? kSkinRock : kSkinBark;
             u = turnOf(h.n.x, h.n.z) * (trunk ? 64 : 64 * 6);
             v = h.local.y * (trunk ? kSkinScale : kSkinScale * 1.4f);
         } else {
@@ -823,9 +836,11 @@ struct Drawer {
             float grey = c.x * 0.25f + c.y * 0.65f + c.z * 0.1f;
             c = V{grey, grey, grey} + (c - V{grey, grey, grey}) * forest.saturation;
 #ifdef EMBER
-            c = c * forest.fade;
-#endif
+            int dim = forest.dim; // after the tones, or white flames would turn transparent
+            v = id << 24 | (tone(c.x) * dim >> 8) << 16 | (tone(c.y) * dim >> 8) << 8 | (tone(c.z) * dim >> 8);
+#else
             v = id << 24 | tone(c.x) << 16 | tone(c.y) << 8 | tone(c.z);
+#endif
 #ifdef EMBER
             if (shared) publish(p, v); else
 #endif
@@ -1049,6 +1064,9 @@ static Box boxOf(const Camera& c, V middle, float radius, float half) {
 }
 
 void prepareView(int eye, const Camera& c) {
+#ifdef EMBER
+    forest.dim = (int)(powf(clamp01(forest.fade), 1 / 2.2f) * 256 + 0.5f);
+#endif
     View& view = views[eye];
     view.count = 0;
     view.camera = &c;

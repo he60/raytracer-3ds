@@ -1,7 +1,7 @@
 # Ember
 
 A small game in [Ray Forest](../forest): an endless night, a dead fire, and a light that is only there in the river.
-Part one of five can be played; the plan is in [STORY.md](STORY.md) (it tells the whole story).
+Parts one and two of five can be played; the plan is in [STORY.md](STORY.md) (it tells the whole story).
 
 Made for the New 3DS. The forest and its tracer are those of Ray Forest, built with `EMBER` defined;
 `source/fire.h` has the light, the shadows and the flames.
@@ -9,6 +9,7 @@ Made for the New 3DS. The forest and its tracer are those of Ray Forest, built w
 - **Shadows** are traced from every point to the flames. For each of 256 directions around the fire there is a list
   of the trees and rocks that stand there, so a ray only tests a few of them.
 - **The light moves** with the flames, and so do all shadows. They get softer with the distance.
+- **The torch** in the hand is a second light with shadows of its own.
 - **The mist** glows around the fire, with dark beams behind the trunks.
 - **Fine patterns** (`source/skin.cpp`: leaves, needles, bark, stone, snow) are painted at the start and laid over every pixel.
   The tracer still finds light and shadow for fewer points, and notes where each one lies on its pattern.
@@ -18,10 +19,11 @@ Made for the New 3DS. The forest and its tracer are those of Ray Forest, built w
 ```
 
 Circle pad to walk, C-stick, directional buttons or touch screen to look, A to act, START to leave. X changes the
-quality (it adapts by itself until then), SELECT shows the speed. The game saves at the fire, in `/3ds/ember/`.
+quality (it adapts by itself until then), L and R move the moon at the stones, SELECT shows the speed. The game saves at the fire, in `/3ds/ember/`.
 
 - `source/story.cpp` has the steps of the story and the Wisp; its light is traced like that of the fire.
+- `source/stones.cpp` has the three stones, the moon that moves, the Shadow and the notes.
 - `source/text.cpp` draws the texts with the letters of the console.
 
 `make AUTOTEST=1` saves pictures and timings of the fire to `/ember/`, `AUTOTEST=2` walks around it and checks the
-shadows and the sound, `AUTOTEST=3` plays the story to its end, `AUTOTEST=4` does so the other way along the river.
+shadows and the sound, `AUTOTEST=3` plays part one to its end, `AUTOTEST=4` does so the other way along the river, `5` and `6` do the same for part two.

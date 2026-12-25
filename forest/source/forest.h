@@ -69,6 +69,8 @@ struct Forest {
     float saturation = 1.3f;            // 1 = natural colors
 #ifdef EMBER
     float fade = 1;                     // brightness of the whole picture
+    int dim = 256;                      // the same for finished colors, 256 = all
+    float exact = 4;                    // moon shadows are traced exactly up to this distance
     float fireflies = 1;                // how many of them are awake
 #endif
     Season season;

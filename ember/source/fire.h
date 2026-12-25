@@ -18,6 +18,7 @@ struct Fire {
     float power = 1;              // of the light: the level, or that of the Wisp
     float direct = 1, mirrored = 1; // share of the light on what is seen directly, and on what is seen in the river
     float time = 0;
+    float range = kFireRange;     // meters that it lights
     bool shadows = true;
     struct { float x, z, tall; } tongues[4]; // of the flames: where they stand, and how high they reach now
     // Things by direction, the nearest first. Positions are relative to the base.
@@ -30,6 +31,7 @@ struct Fire {
     float reach[kFireRays + 1];   // how far the light gets between the trunks, for the glow in the air
 };
 extern Fire fire;
+extern Fire torch;                // in the hand of the player, a second light with its own shadows
 
 // The last spark of the fire. Until the fire burns, its light is the one that is traced, with all shadows.
 struct Wisp {
@@ -42,6 +44,7 @@ extern Wisp wisp;
 V firePlace();                    // chosen by the shape of the river
 void buildFire();                 // after the forest has grown
 void moveFire(float time, V eye);
+void moveTorch(float time, V eye, float yaw); // uses torch.level
 
 // 0..4, grows with the angle. Much faster than a real angle.
 inline float turnOf(float x, float z) {
@@ -50,21 +53,21 @@ inline float turnOf(float x, float z) {
 }
 
 // Light left on the way from the fire to p, after the things in a list. One copy: the processor's memory for code is small.
-float throughThings(V p, const Fire::Entry* e, int left);
+float throughThings(const Fire& f, V p, const Fire::Entry* e, int left);
 
 Fire::Entry entryFor(const Thing& thing, float x, float z, float nearest, float wide, bool trunkOnly);
-inline float throughToFire(V p) {
+inline float throughToFire(const Fire& fire, V p) {
     float x = p.x - fire.light.x, z = p.z - fire.light.z;
     int sector = (int)(turnOf(x, z) * (kFireSectors / 4)) & (kFireSectors - 1);
     int high = p.y > kFireLow;
-    float light = throughThings(p, fire.entries[high][sector], fire.counts[high][sector]);
-    if (x * x + z * z < kFireOwn * kFireOwn && p.y < 0.8f) light *= throughThings(p, fire.own, fire.ownCount);
+    float light = throughThings(fire, p, fire.entries[high][sector], fire.counts[high][sector]);
+    if (x * x + z * z < kFireOwn * kFireOwn && p.y < 0.8f) light *= throughThings(fire, p, fire.own, fire.ownCount);
     return light;
 }
 
 // Light of the flames on a surface seen along d. wrap: 0 for hard things, more for leaves, which also let
 // light through (glow). bump: how much the surface rises towards the fire.
-V fireLight(V p, V n, V d, float wrap, float glow, float bump, uint32_t& rays);
+V fireLight(const Fire& f, V p, V n, V d, float wrap, float glow, float bump, uint32_t& rays);
 
 // The flames themselves, for a ray that is free until "limit".
 inline V flames(V o, V d, float limit) {

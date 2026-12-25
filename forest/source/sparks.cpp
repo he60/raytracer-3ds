@@ -2,12 +2,14 @@
 #include "shading.h"
 #ifdef EMBER
 #include "fire.h"
+#include "stones.h"
 #endif
 
 namespace {
 
 #ifdef EMBER
-constexpr int kSparks = 45; // the last one is the Wisp
+constexpr int kFlakes = 120; // more snow, behind the other sparks
+constexpr int kSparks = 46; // the last one is the Wisp, before it the second ember
 V trail[24];                // where the Wisp was, each a twenty-fifth of a second apart
 float trailTime;
 #else
@@ -18,6 +20,13 @@ constexpr float kBox = 16; // sparks fill a box around the head; the forest repe
 
 struct Spark { V position, color; float radius; bool light; };
 Spark sparks[kSparks];
+#ifdef EMBER
+Spark flakes[kFlakes];
+V lit(V at) { // snow in the light of the fire and of the torch
+    V to = fire.light - at, to2 = torch.light - at;
+    return V{0.3f, 0.36f, 0.48f} + fire.color * (fire.power * 0.3f / (1 + dot(to, to))) + torch.color * (torch.power * 0.2f / (1 + dot(to2, to2)));
+}
+#endif
 
 float hash(int i) {
     uint32_t v = (uint32_t)i * 2654435761u;
@@ -29,7 +38,7 @@ float around(float v) { return v - kBox * floorf(v * (1 / kBox) + 0.5f); }
 
 void dot2d(uint32_t* fb, float x, float y, float radius, V color, bool light) {
 #ifdef EMBER
-    color = color * forest.fade;
+    color = color * (forest.dim * (1 / 256.0f));
 #endif
     int x0 = (int)(x - radius), x1 = (int)(x + radius), y0 = (int)(y - radius), y1 = (int)(y + radius);
     if (x0 < 0) x0 = 0;
@@ -73,6 +82,18 @@ void moveSparks(V head, V forward) {
         trail[0] = wisp.at;
     }
 #endif
+#ifdef EMBER
+    if (snow)
+        for (int i = 0; i < kFlakes; i++) {
+            float a = hash(i * 3 + 7000) * kBox, b = hash(i * 3 + 7001), c = hash(i * 3 + 7002) * kBox, e = b * 60, down = b * 40 + t * (0.5f + 0.4f * hash(i + 7900));
+            float dx = around(a + 0.4f * sinf(t * 0.9f + e) + t * 0.3f - head.x) * 0.7f, dz = around(c + 0.4f * cosf(t * 0.7f + e) - head.z) * 0.7f;
+            Spark& s = flakes[i];
+            s.position = {head.x + dx, 5 - fmodf(down, 5), head.z + dz};
+            s.color = lit(s.position);
+            s.radius = 0.026f * clamp01((kBox * 0.35f - fmaxf(fabsf(dx), fabsf(dz))) * 0.7f);
+            s.light = false;
+        }
+#endif
     forest.lampCount = 0;
     float distances[4];
     for (int i = 0; i < kSparks; i++) {
@@ -86,6 +107,15 @@ void moveSparks(V head, V forward) {
             s.radius = 0.075f;
             s.light = true;
             if (!wisp.traced && wisp.real > 0 && forest.lampCount < 4) forest.lamps[forest.lampCount++] = {s.position, V{0.9f, 0.6f, 0.35f} * wisp.real};
+            continue;
+        }
+        if (i == kSparks - 2) {
+            float beat = 0.8f + 0.2f * sinf(t * 2.1f);
+            s.position = beside(coal.at);
+            s.color = V{0.6f, 0.95f, 1.5f} * (coal.light * beat);
+            s.radius = 0.055f;
+            s.light = true;
+            if (coal.light > 0 && forest.lampCount < 4) forest.lamps[forest.lampCount++] = {s.position + V{0, 0.12f, 0}, V{0.3f, 0.55f, 0.9f} * (coal.light * beat)};
             continue;
         }
         if (i < 18 && wisp.real > 0 && (wisp.traced || i % 3 == 0)) { // what the Wisp leaves behind
@@ -118,6 +148,7 @@ void moveSparks(V head, V forward) {
             s.color = snow ? V{0.9f, 0.94f, 1} * (0.35f + 0.65f * day) : (i & 1 ? V{0.95f, 0.55f, 0.12f} : V{0.85f, 0.3f, 0.1f}) * day;
 #ifdef EMBER
             float glow = clamp01(0.12f + 0.6f * fire.power * fire.direct); // in the light of the fire, not black in front of it
+            if (snow) s.color = lit({head.x + around(p.x - head.x), p.y, head.z + around(p.z - head.z)});
             if (!snow) s.color = (i & 1 ? V{0.95f, 0.5f, 0.12f} : V{0.8f, 0.3f, 0.1f}) * glow;
 #endif
             s.radius = snow ? 0.018f : 0.035f;
@@ -170,6 +201,7 @@ void drawSparks(int eye, const Camera& c, uint32_t* fb) {
 #ifdef EMBER
         bool isWisp = &s == &sparks[kSparks - 1];
         if (isWisp && wisp.mirrored <= 0) continue;
+        if (&s == &sparks[kSparks - 2] && coal.light <= 0) continue;
         if (!isWisp && s.light && s.color.x <= 0 && s.color.y <= 0) continue;
 #endif
         V v = s.position - c.eye;
@@ -202,4 +234,23 @@ void drawSparks(int eye, const Camera& c, uint32_t* fb) {
 #endif
         for (int i = -1; i <= 1; i++) dot2d(fb, x + sinf(forest.time * 3 + i * 2) * r * 0.4f, y + i * r, r, s.color * 0.35f, true);
     }
+#ifdef EMBER
+    if (forest.season.snow > 0)
+        for (const Spark& s : flakes) {
+            V v = s.position - c.eye;
+            if (s.radius <= 0 || !project(v, x, y, ahead)) continue;
+            float far = sqrtf(dot(v, v));
+            if (visible(eye, c.eye, v * (1 / far), far)) dot2d(fb, x, y, fminf(fmaxf(s.radius / (ahead * kPixel), 0.8f), 5), s.color, false);
+        }
+    if (torch.level > 0.01f) { // the burning branch in the hand
+        float now = forest.time, out = -c.shift * 0.8f / kPixel;
+        float px = kWidth * 0.83f + out + 1.5f * sinf(now * 1.3f), py = kHeight * 0.27f + 1.5f * sinf(now * 1.9f);
+        for (int i = 0; i < 34; i++) dot2d(fb, px + i * 0.55f, py - 2 - i * 2.2f, 3.4f + i * 0.05f, V{0.3f, 0.16f, 0.07f} * ((1.1f - i * 0.022f) * (0.3f + 0.7f * torch.level)), false);
+        for (int i = 0; i < 8; i++) {
+            float sway = (noise(now * 2.4f - i * 0.35f, 140) - 0.5f) * 3.2f * i, size = (13 - i * 1.15f) * (0.5f + 0.5f * torch.level);
+            dot2d(fb, px + sway, py + i * 4.0f * (0.45f + 0.55f * torch.level) * (0.85f + 0.3f * noise(now * 3, 150)), size, V{1.5f, 0.75f - i * 0.05f, 0.28f - i * 0.03f} * torch.level, true);
+        }
+        dot2d(fb, px, py + 10, 40, V{0.5f, 0.22f, 0.07f} * torch.level, true);
+    }
+#endif
 }

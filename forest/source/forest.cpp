@@ -1,5 +1,8 @@
 #include "forest.h"
 #ifdef EMBER
+#include "stones.h"
+#endif
+#ifdef EMBER
 #include "fire.h"
 #endif
 #include <string.h>
@@ -146,7 +149,12 @@ void shape(Thing& o, Kind kind) {
 // by (slideX, slideZ) per meter of height. Without a slide, this is where the things stand.
 void fillGrid(Grid& grid, float slideX, float slideZ) {
     memset(grid.counts, 0, sizeof grid.counts);
+#ifdef EMBER
+    for (int k = 0; k < forest.count + (shade.there ? 1 : 0); k++) {
+        int i = k < forest.count ? k : kShadeThing;
+#else
     for (int i = 0; i < forest.count; i++) {
+#endif
         const Thing& o = forest.things[i];
         float ex = -slideX * o.height, ez = -slideZ * o.height, length2 = ex * ex + ez * ez;
         float margin = o.reach + kCell * 0.7072f;
@@ -254,6 +262,9 @@ void growForest() {
             forest.count++;
             made++;
         }
+#ifdef EMBER
+    placeStones();
+#endif
     fillGrid(forest.around, 0, 0);
     forest.season = kSeasons[0];
     prepareTones();
@@ -312,7 +323,11 @@ void moveForest(float time) {
         orb.height = 2.1f;
     }
     V moved = forest.light.sun - forest.gridSun;
+#ifdef EMBER
+    if (moveShade() || dot(moved, moved) > 0) {
+#else
     if (dot(moved, moved) > 0) {
+#endif
         V sun = forest.light.sun;
         forest.gridSun = sun;
         fillGrid(forest.towardSun, sun.x / sun.y, sun.z / sun.y);

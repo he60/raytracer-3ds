@@ -18,7 +18,7 @@ enum Sound {
     kWind, kLeaves, kRiver, kCrickets, kTit, kWarbler, kBlackbird, kChiffchaff, kCuckoo, kWoodpecker, kOwl,
     kGrassStep, kLeafStep, kSnowStep, kWaterStep, kPiano, kPiano2, kPiano3, kPiano4, kFlute, kString,
 #ifdef EMBER
-    kFire, kRing, kLaugh, kRise, kCatch,
+    kFire, kRing, kLaugh, kRise, kCatch, kBreath, kMeet,
 #endif
     kSoundCount
 };
@@ -26,7 +26,7 @@ const char* const kNames[kSoundCount] = {
     "wind", "leaves", "river", "crickets", "tit", "warbler", "blackbird", "chiffchaff", "cuckoo", "woodpecker", "owl",
     "step-grass", "step-leaves", "step-snow", "step-water", "piano-1", "piano-2", "piano-3", "piano-4", "flute", "strings",
 #ifdef EMBER
-    "fire", "wisp-rings", "wisp-laughs", "wisp-rises", "fire-catches",
+    "fire", "wisp-rings", "wisp-laughs", "wisp-rises", "fire-catches", "shadow", "stones",
 #endif
 };
 
@@ -168,7 +168,7 @@ float waves(float u, int a, int b, int c) { // slow and uneven, the same at both
 float lengthOf(int sound) {
     static const float seconds[kSoundCount] = {12, 8, 10, 5, 1.7f, 2.4f, 2.8f, 2.4f, 1.6f, 1.3f, 4.2f, 0.5f, 0.5f, 0.5f, 0.8f, 5, 5, 4.5f, 4, 2, 4,
 #ifdef EMBER
-        11, 3, 2.6f, 5, 5,
+        11, 3, 2.6f, 5, 5, 5, 6,
 #endif
     };
     return seconds[sound];
@@ -305,6 +305,23 @@ void perform(int sound, Tape& t) {
         rush(t, 600, 1800, 1, 0.35f, [](float u) { float a = u * 5; return a < 0.45f ? a * a * 5 : expf(-(a - 0.45f) * 2); });
         for (int i = 0; i < 70; i++) { float at = 0.4f + 4 * random01() * random01(); t.crunch(at, between(0.002f, 0.008f), between(700, 4000), 0.6f, between(0.6f, 2.6f)); }
         return;
+    case kBreath: // air drawn in the wrong way around, and a low tone that sinks
+        rush(t, 180, 700, 0.5f, 1.1f, [](float u) { float a = u * 5; return a < 1.8f ? a * a / 3.3f : expf(-(a - 1.8f) * 4); });
+        t.note(1.2f, 3.2f, 92, 69, 0.5f, 4.5f, 1.5f);
+        t.note(1.25f, 3.2f, 97.5f, 72, 0.4f, 3.7f, 1.5f);
+        t.room(0.6f);
+        return;
+    case kMeet: { // three deep bells, then all together
+        static const float bells[] = {0, 45, 0.55f, 52, 1.1f, 57, 1.9f, 45, 1.9f, 52, 1.9f, 57, 1.9f, 64};
+        for (int i = 0; i < 7; i++) {
+            float pitch = 440 * exp2f((bells[i * 2 + 1] - 69) / 12);
+            t.ring(bells[i * 2], 0.5f, pitch, 0, 0.6f);
+            t.ring(bells[i * 2], 0.3f, pitch * 2.01f, 0, 0.3f);
+            t.ring(bells[i * 2], 0.15f, pitch * 2.76f, 0, 0.2f);
+        }
+        t.room(0.6f);
+        return;
+    }
     case kFire: // a soft roar, small cracks, and now and then a big one
         rush(t, 90, 210, 0.9f, 0.5f, [](float u) { return waves(u, 3, 7, 11); });
         rush(t, 500, 900, 1.2f, 0.10f, [](float u) { return waves(u, 4, 9, 13); });
@@ -702,7 +719,7 @@ static float wispX, wispZ, wispLoud;
 void soundWispAt(float x, float z) { wispX = x; wispZ = z; }
 void soundWisp(WispSound sound) {
     if (!ready) return;
-    static const float loud[] = {0.16f, 0.2f, 0.3f, 0.6f};
+    static const float loud[] = {0.16f, 0.2f, 0.3f, 0.6f, 0.5f, 0.45f};
     wispLoud = loud[sound];
     play(kWispVoice, kRing + sound, false, 1);
 }
@@ -739,7 +756,7 @@ void soundUpdate(float x, float z, float yaw, float walked, float dt) {
     float fx = burning.x - x, fz = burning.z - z;
     fx -= kTile * floorf(fx / kTile + 0.5f); fz -= kTile * floorf(fz / kTile + 0.5f);
     float away2 = fx * fx + fz * fz;
-    float roar = 0.8f * (wisp.traced ? 0 : fire.level) / (1 + away2 * 0.09f), aside = (fx * cosf(yaw) - fz * sinf(yaw)) / sqrtf(away2 + 0.6f);
+    float roar = 0.8f * (wisp.traced ? 0 : fire.level) / (1 + away2 * 0.09f) + 0.07f * torch.level, aside = (fx * cosf(yaw) - fz * sinf(yaw)) / sqrtf(away2 + 0.6f);
     float wx = wispX - x, wz = wispZ - z;
     wx -= kTile * floorf(wx / kTile + 0.5f); wz -= kTile * floorf(wz / kTile + 0.5f);
     float wispFar2 = wx * wx + wz * wz;

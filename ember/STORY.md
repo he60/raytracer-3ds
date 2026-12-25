@@ -31,4 +31,5 @@ was cut from them. Without its keeper whole, the sun cannot rise. The player is 
 ## Order of work
 1. The campfire at night, with shadows. Measure the speed: at least 25 frames per second in Balanced on a New 3DS.
 2. Part 1, playable from start to end. (Built; about two minutes.)
-3. Parts 2 and 3, then 4 and 5.
+3. Part 2, playable from start to end. (Built; about two minutes for one who never stops.)
+4. Part 3, then 4 and 5.
