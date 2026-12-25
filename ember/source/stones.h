@@ -8,7 +8,7 @@ struct Stones { V end; const Thing* stones[3]; float x; };
 extern Stones stones;
 void placeStones();              // clears the forest around them; before the grids are filled
 
-struct Moon { float hour = 0, light = 0.7f; }; // hour: 0 when the story begins
+struct Moon { float hour = 0, light = 0.7f, dark = 0; }; // hour: 0 when the story begins. dark: 1 without a moon, even the sky is black
 extern Moon moon;
 constexpr float kMoonAim = 0.62f; // the hour of the three stones
 V moonAt(float hour);

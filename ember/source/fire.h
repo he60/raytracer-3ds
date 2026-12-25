@@ -32,6 +32,8 @@ struct Fire {
 };
 extern Fire fire;
 extern Fire torch;                // in the hand of the player, a second light with its own shadows
+struct Lantern { bool on = false; V at = {0, 0, 0}; float range = 18; }; // the second light is somewhere else: the Wisp has it
+extern Lantern lantern;
 
 // The last spark of the fire. Until the fire burns, its light is the one that is traced, with all shadows.
 struct Wisp {

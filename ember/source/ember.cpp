@@ -370,15 +370,15 @@ int countDots(const uint32_t* fb, int* where) {
     return count;
 }
 
-// Plays a part from start to end, as a player who follows the light. 3 and 4: part 1, 5 and 6: part 2, 7 and 8: part 3, each in both directions.
+// Plays a part from start to end, as a player who follows the light. 3 and 4: part 1, 5 and 6: part 2, 7 and 8: part 3, 9 and 10: part 4, each in both directions.
 void testStory() {
     mkdir("sdmc:/ember", 0777);
     const std::string folder = "sdmc:/ember/t" + std::to_string(AUTOTEST) + "/"; // several tests can run at the same time
     mkdir(folder.c_str(), 0777);
     FILE* log = fopen((folder + "log.txt").c_str(), "w");
     if (!log) return;
-    constexpr int kPart = AUTOTEST >= 7 ? 3 : AUTOTEST >= 5 ? 2 : 1;
-    constexpr Step kLast = kPart == 1 ? kStays : kPart == 2 ? kWinter : kThaw;
+    constexpr int kPart = AUTOTEST >= 9 ? 4 : AUTOTEST >= 7 ? 3 : AUTOTEST >= 5 ? 2 : 1;
+    constexpr Step kLast = kPart == 1 ? kStays : kPart == 2 ? kWinter : kPart == 3 ? kThaw : kDawn;
     frame.buffers[0] = image[0]; frame.buffers[1] = image[1];
     frame.settings = {2, 2, false};
     soundInit();
@@ -396,7 +396,7 @@ void testStory() {
     Player p;
     storyBegin(p, kPart - 1);
     if (AUTOTEST == 6) { p.x += 5; walk(p.x, p.z); } // it looks to the fire from the other side
-    int ended = 0;
+    int ended = 0, ownShots = 0, ownSeen = 0;
     const float dt = 1 / 25.0f;
     float time = 1, walked = 0, sum = 0, worst = 0, stepBegan = 0;
     int shots = 0, pictures = 0, last = -1, waited = 0;
@@ -434,17 +434,23 @@ void testStory() {
             if (story.step == kDigs) stop = 1.4f;
             if (story.step == kPrintsGo) stop = 3;
             if (story.step == kBrings) stop = 2.2f;
+            if (story.step == kFinds) stop = 1.6f;
+            if (story.step == kStands) stop = 0.2f;
             V look = story.step >= kSeen && story.step <= kLeads ? wisp.at : story.step == kHours || story.step == kDigs ? stones.end + V{0, 0, story.step == kHours ? -1.8f : 0} : story.step == kFigure ? shade.at : to;
             if (story.step == kCarries && away < 2) look = {notes[0].on->x, 0, notes[0].on->z};
             if (story.step >= kTurns && story.step <= kMelts) look = winter.ice;
             if (story.step == kGrove && away < 2) look = {notes[0].on->x, 0, notes[0].on->z};
             if (story.step == kStones && away < 2) look = {notes[1].on->x, 0, notes[1].on->z};
             if ((story.step == kReads && story.since < 3) || story.step == kFound) look = {p.x - sinf(p.yaw), 0, p.z - cosf(p.yaw)};
+            if ((story.step == kHolds || story.step == kFinds) && away < 2) look = {notes[0].on->x, 0, notes[0].on->z};
+            if (story.step == kStands && away < 1) look = p.z == firePlace().z ? V{p.x, 0, p.z + 1} : V{p.x * 2 - firePlace().x, 0, p.z * 2 - firePlace().z};
+            if (story.step == kWhole) look = V{p.x * 2 - firePlace().x, 0, p.z * 2 - firePlace().z};
+            if (AUTOTEST == 10 && story.step == kHomeward && story.since > 5 && story.since < 9.2f) look = shade.at;
             float lx = look.x - p.x, lz = look.z - p.z;
             lx -= kTile * floorf(lx / kTile + 0.5f); lz -= kTile * floorf(lz / kTile + 0.5f);
             float turn = atan2f(-lx, -lz) - p.yaw;
             p.yaw += (turn - 6.2831853f * floorf(turn / 6.2831853f + 0.5f)) * 0.1f;
-            p.pitch += ((story.step >= kSeen && story.step <= kRises ? 0.22f : story.step == kHours || story.step == kDigs || story.step == kPrintsGo || story.step == kBrings ? 0.3f : story.step >= kTurns && story.step <= kMelts ? 0.2f : story.step == kFigure ? 0.16f : 0.08f) - p.pitch) * 0.1f;
+            p.pitch += ((story.step >= kSeen && story.step <= kRises ? 0.22f : story.step == kHours || story.step == kDigs || story.step == kPrintsGo || story.step == kBrings || story.step == kWhole ? 0.4f : story.step >= kTurns && story.step <= kMelts ? 0.2f : story.step == kFigure ? 0.16f : 0.08f) - p.pitch) * 0.1f;
             if (away > stop) { 
                 float step = 2.2f * dt / away, wx = dx * step, wz = dz * step, fromX = p.x, fromZ = p.z;
                 if (around > 0) { around -= dt; float swap = wx; wx = -wz * side; wz = swap * side; } // past something in the way
@@ -480,7 +486,7 @@ void testStory() {
             fflush(log);
         }
         float in = time - stepBegan;
-        static const float moments[] = {0.8f, 3, 4.6f, 7, 9, 12.5f, 14, 16, 18, 20, 22};
+        static const float moments[] = {0.8f, 3, 4.6f, 7, 9, 11.5f, 12.5f, 14, 16, 18, 20, 22, 26};
         bool shot = false;
         for (float m : moments) shot |= in >= m && in - dt < m;
         if (i % 500 == 0 && in > 30) fprintf(log, "  stuck? player %.1f %.1f, wisp %.1f %.1f, fire %.1f %.1f, path %.1f\n", p.x, p.z, wisp.at.x, wisp.at.z, firePlace().x, firePlace().z, riverCenter(p.x) + kPathOffset);
@@ -503,6 +509,8 @@ void testStory() {
                 }
             memcpy(image[0], with, sizeof with);
             if (((story.step == kBlocked && in > 6) || (story.step == kGlows && in > 2 && in < 5)) && in < 9) fprintf(log, "%s: the Shadow can be seen\n", changed > (story.step == kGlows ? 500 : 2000) ? "ok" : "FAIL");
+            if ((story.step == kComes && in > 11) || (AUTOTEST == 10 && story.step == kHomeward && in > 8 && in < 9.2f)) fprintf(log, "%s: the Shadow can be seen\n", changed > (story.step == kHomeward ? 500 : 1500) ? "ok" : "FAIL");
+            if (story.step == kWhole && in > 4) { ownShots++; ownSeen += changed > 1500; } // not over the river, where no shadow can fall
             if (story.step == kFigure && in > 2 && in < 5) fprintf(log, "%s: the Shadow can be seen\n", changed > 2000 ? "ok" : "FAIL");
             fprintf(log, "  the Shadow darkens %d points at %d..%d, %d..%d (%s, %.1f s), %.1f m away\n", changed, x0, x1, y0, y1, kStepNames[story.step], in, sqrtf(powf(shade.at.x - p.x, 2) + powf(shade.at.z - p.z, 2)));
         }
@@ -513,6 +521,7 @@ void testStory() {
     }
     if (tape) fclose(tape);
     fprintf(log, "%s: sound, loudest %d%%\n", loudest < 32767 ? "ok" : "FAIL", loudest * 100 / 32767);
+    if (kPart == 4) fprintf(log, "%s: the player's own shadow in %d of %d pictures\n", ownShots > 5 && ownSeen * 4 >= ownShots * 3 ? "ok" : "FAIL", ownSeen, ownShots);
     fprintf(log, "%s: played to the end in %.0f s, %.0f m walked, %d pictures\n", story.step == kLast && ended == kPart ? "ok" : "FAIL", time, walked, shots);
     if (AUTOTEST != 3) { fprintf(log, "%s: every list was long enough (%d dropped)\ndone\n", forest.dropped ? "FAIL" : "ok", forest.dropped); fclose(log); return; }
     storyBegin(p, 0);

@@ -32,6 +32,11 @@ void moveMoon() {
     l.sun = moonAt(moon.hour);
     l.ambient = l.ambient * 0.5f; l.sunColor = l.sunColor * moon.light; l.beam = l.beam * (moon.light * 0.86f); // darker than in Ray Forest, so that the fire counts
     l.skyLow = l.skyLow * 0.5f; l.skyHigh = l.skyHigh * 0.6f;
+    if (moon.dark > 0) {
+        float left = 1 - 0.5f * moon.dark;
+        l.ambient = l.ambient * left; l.skyLow = l.skyLow * (left * left); l.skyHigh = l.skyHigh * (left * left);
+        l.mist *= 1 - 0.5f * moon.dark;
+    }
     forest.saturation = 1.15f;
 }
 

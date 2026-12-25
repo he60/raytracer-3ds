@@ -5,6 +5,7 @@
 
 Fire fire, torch;
 Wisp wisp;
+Lantern lantern;
 
 namespace {
 struct Around { float x, z, trunk; bool tall; const Thing* thing; }; // trunk: its radius near the ground
@@ -221,6 +222,16 @@ void moveTorch(float time, V eye, float yaw) {
     if (torch.level <= 0) return;
     time = fmodf(time, 640);
     torch.range = 13;
+    if (lantern.on) {
+        torch.range = lantern.range;
+        float x = lantern.at.x, z = lantern.at.z;
+        if (lantern.at.y < 2.2f) walk(x, z);
+        gather(torch, atTorch, {eye.x + near(x - eye.x), 0, eye.z + near(z - eye.z)}, false);
+        torch.light = torch.base + V{0, fmaxf(lantern.at.y, 0.12f), 0};
+        torch.color = V{1, 0.68f, 0.38f} * (12 * torch.level * (0.92f + 0.16f * noise(time * 3, 33)));
+        listDirections(torch, atTorch);
+        return;
+    }
     // Held up to the right of the head, but never inside a tree.
     float x = eye.x + cosf(yaw) * 0.5f - sinf(yaw) * 0.35f, z = eye.z - sinf(yaw) * 0.5f - cosf(yaw) * 0.35f;
     walk(x, z);

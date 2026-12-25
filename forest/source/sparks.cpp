@@ -24,7 +24,7 @@ Spark sparks[kSparks];
 Spark flakes[kFlakes];
 V lit(V at) { // snow in the light of the fire and of the torch
     V to = fire.light - at, to2 = torch.light - at;
-    return V{0.3f, 0.36f, 0.48f} * (0.5f + 0.6f * moon.light) + fire.color * (fire.power * 0.3f / (1 + dot(to, to))) + torch.color * (torch.power * 0.2f / (1 + dot(to2, to2)));
+    return V{0.3f, 0.36f, 0.48f} * ((0.5f + 0.6f * moon.light) * (1 - 0.35f * moon.dark)) + fire.color * (fire.power * 0.3f / (1 + dot(to, to))) + torch.color * (torch.power * (lantern.on ? 0.5f : 0.2f) / (1 + dot(to2, to2)));
 }
 #endif
 
@@ -242,7 +242,7 @@ void drawSparks(int eye, const Camera& c, uint32_t* fb) {
             float far = sqrtf(dot(v, v));
             if (visible(eye, c.eye, v * (1 / far), far)) dot2d(fb, x, y, fminf(fmaxf(s.radius / (ahead * kPixel), 0.8f), 5), s.color, false);
         }
-    if (torch.level > 0.01f) { // the burning branch in the hand
+    if (torch.level > 0.01f && !lantern.on) { // the burning branch in the hand
         float now = forest.time, out = -c.shift * 0.8f / kPixel;
         float px = kWidth * 0.83f + out + 1.5f * sinf(now * 1.3f), py = kHeight * 0.27f + 1.5f * sinf(now * 1.9f);
         for (int i = 0; i < 34; i++) dot2d(fb, px + i * 0.55f, py - 2 - i * 2.2f, 3.4f + i * 0.05f, V{0.3f, 0.16f, 0.07f} * ((1.1f - i * 0.022f) * (0.3f + 0.7f * torch.level)), false);

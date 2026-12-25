@@ -15,7 +15,8 @@ void soundUpdate(float x, float z, float yaw, float walked, float dt);
 #ifdef EMBER
 extern volatile int soundMusic;  // the piece to play next, or -1 for none
 enum WispSound { kWispRings, kWispLaughs, kWispRises, kFireCatches, kShadeBreathes, kStonesMeet, kIceMelts, kBranchHisses };
-void soundWisp(WispSound sound);
+extern volatile bool soundHush;  // the piece that plays comes to its end
+void soundWisp(WispSound sound, float louder = 1);
 void soundWispAt(float x, float z);
 void soundStepOf(float dx, float dz); // somebody else takes a step in the snow, this far from the player
 #endif

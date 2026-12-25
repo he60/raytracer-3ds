@@ -7,6 +7,7 @@
 #include "shading.h"
 #ifdef EMBER
 #include "fire.h"
+#include "stones.h"
 #endif
 
 namespace {
@@ -536,6 +537,7 @@ constexpr int kPieceCount = 3;
 } // namespace
 #ifdef EMBER
 volatile int soundMusic = 0;
+volatile bool soundHush = false;
 #endif
 namespace {
 
@@ -592,6 +594,9 @@ struct Music {
         step();
     }
     void step() {
+#ifdef EMBER
+        if (soundHush && at % 8 == 0) { at = 0; while (piece->form[part] != 'e') part++; }
+#endif
         char kind = piece->form[part];
         bool blown = kind < 'a';
         if (blown) kind += 'a' - 'A';
@@ -731,10 +736,10 @@ void soundExit() {
 #ifdef EMBER
 static float wispX, wispZ, wispLoud;
 void soundWispAt(float x, float z) { wispX = x; wispZ = z; }
-void soundWisp(WispSound sound) {
+void soundWisp(WispSound sound, float louder) {
     if (!ready) return;
     static const float loud[] = {0.16f, 0.2f, 0.3f, 0.6f, 0.5f, 0.45f, 0.4f, 0.35f};
-    wispLoud = loud[sound];
+    wispLoud = loud[sound] * louder;
     play(kWispVoice, kRing + sound, false, 1);
 }
 void soundStepOf(float dx, float dz) {
@@ -758,6 +763,10 @@ void soundUpdate(float x, float z, float yaw, float walked, float dt) {
     // The wind comes and goes, a little earlier on one side.
     auto gust = [](float t) { return clamp01(noise(t * 0.16f, 50) * 1.7f - 0.35f); };
     float gustLeft = gust(forest.time), gustRight = gust(forest.time - 0.8f), base = 0.10f + 0.08f * snow;
+#ifdef EMBER
+    float still = 1 - 0.7f * moon.dark; // in the dark the forest holds its breath
+    base *= still; gustLeft *= still; gustRight *= still;
+#endif
     toward(kWindLeft, base + 0.30f * gustLeft, (base + 0.30f * gustLeft) * 0.35f);
     toward(kWindRight, (base + 0.30f * gustRight) * 0.35f, base + 0.30f * gustRight);
     float leaves = (0.015f + 0.11f * gustLeft) * (1 - 0.85f * snow);
@@ -769,6 +778,9 @@ void soundUpdate(float x, float z, float yaw, float walked, float dt) {
     // To the right is (cos yaw, -sin yaw). In the middle of the river it is on both sides.
     float side = -sinf(yaw) * across / (fabsf(across) + 1.5f);
     float river = 0.13f * near;
+#ifdef EMBER
+    river *= still;
+#endif
     toward(kRiverVoice, river * sqrtf(0.5f - 0.42f * side), river * sqrtf(0.5f + 0.42f * side));
 
 #ifdef EMBER
@@ -776,7 +788,7 @@ void soundUpdate(float x, float z, float yaw, float walked, float dt) {
     float fx = burning.x - x, fz = burning.z - z;
     fx -= kTile * floorf(fx / kTile + 0.5f); fz -= kTile * floorf(fz / kTile + 0.5f);
     float away2 = fx * fx + fz * fz;
-    float roar = 0.8f * (wisp.traced ? 0 : fire.level) / (1 + away2 * 0.09f) + 0.07f * torch.level, aside = (fx * cosf(yaw) - fz * sinf(yaw)) / sqrtf(away2 + 0.6f);
+    float roar = 0.8f * (wisp.traced ? 0 : fire.level) / (1 + away2 * 0.09f) + 0.07f * (lantern.on ? 0 : torch.level), aside = (fx * cosf(yaw) - fz * sinf(yaw)) / sqrtf(away2 + 0.6f);
     float wx = wispX - x, wz = wispZ - z;
     wx -= kTile * floorf(wx / kTile + 0.5f); wz -= kTile * floorf(wz / kTile + 0.5f);
     float wispFar2 = wx * wx + wz * wz;

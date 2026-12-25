@@ -19,7 +19,7 @@ was cut from them. Without its keeper whole, the sun cannot rise. The player is 
 | 1. The dead fire | 3 | You wake at cold ashes in an endless autumn night. All paths lead back here. A light shines in the river, but not above it: the Wisp lives only in the reflection. Reach the bank where it meets its own image and it comes out. It lights the fire. Every tree gets a dancing shadow. You do not. | Reflections, fire with moving shadows |
 | 2. The stones | 4 | You take a torch and find the first notes. The Shadow stands between the trees for the first time. The Wisp gives you the hours of the night: move the moon until the shadows of three stones meet at one point. The second ember is buried there. | Shadows that follow the light |
 | 3. The winter | 4 | The second ember brings snow. Footprints appear in it with nobody making them. The third ember is locked in ice under the trees; let a beam of the moon fall on it. The Shadow steps into the beam, and only moves aside when you put out your own light. Then it walks home beside you, as far as the light of the fire. | Light beams, snow |
-| 4. Your shadow | 3 | The Wisp is gone, and the fire will not light another branch. You find your way in the dark by ear. The last note is in your own writing. Stand with your back to the fire, and wait for the Shadow to come to your feet. | Sound in space, near darkness |
+| 4. Your shadow | 3 | The Wisp is gone, and the fire will not light another branch. The moon goes too. You find the Wisp in the dark by ear; it lights the trees for a moment each time it rings. The last note is in your own writing. Steps follow you home. Stand with your back to the fire, and wait for the Shadow to come to your feet. | Sound in space, near darkness |
 | 5. The morning | 2 | The first sunrise, through all the seasons. Leave by the path, which no longer leads back, or sit down and keep the fire. Two endings. | Everything together |
 
 ## Rules
@@ -33,4 +33,5 @@ was cut from them. Without its keeper whole, the sun cannot rise. The player is 
 2. Part 1, playable from start to end. (Built; about two minutes.)
 3. Part 2, playable from start to end. (Built; about two minutes for one who never stops.)
 4. Part 3, playable from start to end. (Built; about two minutes for one who never stops.)
-5. Parts 4 and 5.
+5. Part 4, playable from start to end. (Built; a little over two minutes for one who never stops.)
+6. Part 5.

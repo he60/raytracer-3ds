@@ -5,7 +5,8 @@
 enum Step {
     kAsleep, kAshes, kDark, kSeen, kCalls, kWaits, kRises, kLeads, kAsks, kDives, kBurns, kSits, kEnd, kStays,
     kCarries, kReads, kFigure, kFollows, kStones, kHours, kDigs, kFound, kReturns, kFeeds, kSnows, kEnd2, kWinter,
-    kPrintsGo, kGrove, kTurns, kBlocked, kYields, kMelts, kBrings, kWarms, kGlows, kEnd3, kThaw, kStepCount
+    kPrintsGo, kGrove, kTurns, kBlocked, kYields, kMelts, kBrings, kWarms, kGlows, kEnd3, kThaw,
+    kRefuses, kListens, kFinds, kHolds, kKnows, kHomeward, kStands, kComes, kWhole, kEnd4, kDawn, kStepCount
 };
 extern const char* const kStepNames[kStepCount];
 
