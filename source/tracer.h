@@ -1,6 +1,9 @@
 // The ray tracer: scene, camera and adaptive renderer. No system calls, so any thread can run it.
 #pragma once
 #include <stdint.h>
+#ifdef EMBER
+#include "skin.h"
+#endif
 
 struct V { float x, y, z; };
 static inline V operator+(V a, V b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -66,6 +69,9 @@ struct Borders { Sample points[kChunksPerEye + 1][kHeight + 1]; };
 // Each thread owns one.
 struct Worker {
     Sample grid[kChunkWidth * (kHeight + 1)];
+#ifdef EMBER
+    Skin skins[kChunkWidth * (kHeight + 1)]; // of the same points
+#endif
     uint32_t rays, pixels; // rays shot, screen points traced
 };
 

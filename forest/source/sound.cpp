@@ -5,6 +5,9 @@
 #include <string.h>
 #include "forest.h"
 #include "shading.h"
+#ifdef EMBER
+#include "fire.h"
+#endif
 
 namespace {
 
@@ -13,11 +16,19 @@ constexpr float kTurn = 6.2831853f;
 
 enum Sound {
     kWind, kLeaves, kRiver, kCrickets, kTit, kWarbler, kBlackbird, kChiffchaff, kCuckoo, kWoodpecker, kOwl,
-    kGrassStep, kLeafStep, kSnowStep, kWaterStep, kPiano, kPiano2, kPiano3, kPiano4, kFlute, kString, kSoundCount
+    kGrassStep, kLeafStep, kSnowStep, kWaterStep, kPiano, kPiano2, kPiano3, kPiano4, kFlute, kString,
+#ifdef EMBER
+    kFire,
+#endif
+    kSoundCount
 };
 const char* const kNames[kSoundCount] = {
     "wind", "leaves", "river", "crickets", "tit", "warbler", "blackbird", "chiffchaff", "cuckoo", "woodpecker", "owl",
-    "step-grass", "step-leaves", "step-snow", "step-water", "piano-1", "piano-2", "piano-3", "piano-4", "flute", "strings"};
+    "step-grass", "step-leaves", "step-snow", "step-water", "piano-1", "piano-2", "piano-3", "piano-4", "flute", "strings",
+#ifdef EMBER
+    "fire",
+#endif
+};
 
 const int kPianoNotes[4] = {40, 54, 66, 78}; // the piano is made at four heights
 
@@ -155,7 +166,11 @@ float waves(float u, int a, int b, int c) { // slow and uneven, the same at both
 }
 
 float lengthOf(int sound) {
-    static const float seconds[kSoundCount] = {12, 8, 10, 5, 1.7f, 2.4f, 2.8f, 2.4f, 1.6f, 1.3f, 4.2f, 0.5f, 0.5f, 0.5f, 0.8f, 5, 5, 4.5f, 4, 2, 4};
+    static const float seconds[kSoundCount] = {12, 8, 10, 5, 1.7f, 2.4f, 2.8f, 2.4f, 1.6f, 1.3f, 4.2f, 0.5f, 0.5f, 0.5f, 0.8f, 5, 5, 4.5f, 4, 2, 4,
+#ifdef EMBER
+        11,
+#endif
+    };
     return seconds[sound];
 }
 
@@ -268,6 +283,21 @@ void perform(int sound, Tape& t) {
         }
         rush(t, 1100, 1300, 0.7f, 0.035f, [](float) { return 1.0f; });
         break;
+#ifdef EMBER
+    case kFire: // a soft roar, small cracks, and now and then a big one
+        rush(t, 90, 210, 0.9f, 0.5f, [](float u) { return waves(u, 3, 7, 11); });
+        rush(t, 500, 900, 1.2f, 0.10f, [](float u) { return waves(u, 4, 9, 13); });
+        for (int i = 0; i < 190; i++) {
+            float strong = random01();
+            t.crunch(between(0, 11), between(0.0015f, 0.006f), between(900, 4200), 0.7f, 0.3f + 4 * strong * strong * strong * strong);
+        }
+        for (int i = 0; i < 9; i++) {
+            float at = between(0, 11);
+            t.crunch(at, 0.012f, between(500, 1100), 0.6f, 3.2f);
+            for (int k = 0; k < 7; k++) t.crunch(at + between(0.01f, 0.16f), 0.003f, between(1500, 4200), 0.6f, between(0.8f, 2.5f));
+        }
+        break;
+#endif
     case kString: { // A2 with its fifth and octave; every part turns a whole number of times
         static const struct { float pitch, volume; } parts[] = {{110, 0.7f}, {110.25f, 0.5f}, {165, 0.4f}, {165.25f, 0.3f}, {219.75f, 0.5f},
             {220, 0.4f}, {220.5f, 0.4f}, {329.75f, 0.2f}, {330.25f, 0.2f}, {440, 0.13f}, {440.75f, 0.13f}, {660.5f, 0.05f}, {661, 0.05f}};
@@ -310,7 +340,13 @@ bool makeSounds() {
 }
 
 // ---- Playing them. Each voice is a channel of the sound chip.
-enum { kWindLeft, kWindRight, kLeavesVoice, kRiverVoice, kCricketsLeft, kCricketsRight, kStepVoice, kCaller, kCallers = 3,
+enum { kWindLeft, kWindRight, kLeavesVoice, kRiverVoice, kCricketsLeft, kCricketsRight, kStepVoice,
+#ifdef EMBER
+       kFireVoice, kCaller, kCallers = 2,
+#else
+       kCaller, kCallers = 3,
+#endif
+      
        kPianos = kCaller + kCallers, kPianoCount = 9, kFlutes = kPianos + kPianoCount, kFluteCount = 3,
        kStrings = kFlutes + kFluteCount, kStringCount = 2, kVoiceCount = kStrings + kStringCount }; // the chip has 24
 
@@ -601,6 +637,10 @@ bool soundInit() {
 #endif
     ready = true;
     if (!makeSounds()) { soundExit(); return false; }
+#ifdef EMBER
+    setVolume(kFireVoice, 0, 0);
+    play(kFireVoice, kFire, true, 1);
+#endif
     // Two copies at different speeds never line up, which sounds wide.
     static const struct { int voice, sound; float pitch; } loops[] = {
         {kWindLeft, kWind, 1}, {kWindRight, kWind, 0.87f}, {kLeavesVoice, kLeaves, 1}, {kRiverVoice, kRiver, 1},
@@ -648,6 +688,11 @@ void soundUpdate(float x, float z, float yaw, float walked, float dt) {
     float river = 0.13f * near;
     toward(kRiverVoice, river * sqrtf(0.5f - 0.42f * side), river * sqrtf(0.5f + 0.42f * side));
 
+#ifdef EMBER
+    float fx = fire.base.x - x, fz = fire.base.z - z, away2 = fx * fx + fz * fz;
+    float roar = 0.8f * fire.level / (1 + away2 * 0.09f), aside = (fx * cosf(yaw) - fz * sinf(yaw)) / sqrtf(away2 + 0.6f);
+    toward(kFireVoice, roar * sqrtf(0.5f - 0.42f * aside), roar * sqrtf(0.5f + 0.42f * aside));
+#endif
     float crickets = 0.085f * clamp01(night * 1.6f - 0.4f) * (1 - snow) * (season.litterAmount > 0.5f ? 0.5f : 1);
     toward(kCricketsLeft, crickets, crickets * 0.3f);
     toward(kCricketsRight, crickets * 0.3f, crickets);

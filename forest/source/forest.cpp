@@ -1,4 +1,7 @@
 #include "forest.h"
+#ifdef EMBER
+#include "fire.h"
+#endif
 #include <string.h>
 #include "shading.h"
 
@@ -189,11 +192,36 @@ void growForest() {
                     2.1f + 0.7f * sinf(x * 2 * turn + 2.5f), 1 / sqrtf(1 + slope * slope)};
     }
     forest.count = 0;
+#ifdef EMBER
+    // A ring of stones, and logs that lean on each other.
+    V place = firePlace();
+    for (int i = 0; i < 14; i++) {
+        Thing& o = forest.things[forest.count++];
+        bool stone = i < 9;
+        float a = i * (stone ? 6.2832f / 9 : 6.2832f / 5) + between(-0.1f, 0.1f), out = stone ? between(0.62f, 0.7f) : 0.4f;
+        o.x = place.x + cosf(a) * out; o.z = place.z + sinf(a) * out;
+        shape(o, Kind::Rock);
+        if (stone) {
+            float r = between(0.13f, 0.18f);
+            o.blobCount = 0;
+            addBlob(o, {0, r * 0.4f, 0}, r);
+            o.solid = 0; o.reach = r; o.height = r * 1.4f;
+        } else {
+            float high = between(0.5f, 0.62f);
+            o.kind = Kind::Pine;
+            o.blobCount = 0;
+            addCone(o, 4, 0.05f / 4, 0, high, 0);
+            o.restX = -cosf(a) * out * 1.1f / high; o.restZ = -sinf(a) * out * 1.1f / high;
+            o.solid = i == 9 ? 1.1f : 0; o.height = high; o.reach = 0.06f + out * 1.3f;
+        }
+    }
+#else
     // The mirror ball floats above the river.
     Thing& orb = forest.things[forest.orb = forest.count++];
     orb.x = 20;
     orb.z = riverCenter(orb.x);
     shape(orb, Kind::Orb);
+#endif
 
     const struct { Kind kind; int wanted; float apart, bank; } plan[] = {
         {Kind::Pine, 165, 2.7f, 0.9f}, {Kind::Birch, 95, 2.3f, 0.5f}, {Kind::Rock, 45, 1.2f, -0.4f},
@@ -208,6 +236,10 @@ void growForest() {
             if (bank < p.bank + (p.kind == Kind::Bush ? o.reach * 0.6f : 0)) continue;
             if (p.kind == Kind::Rock && bank > 1.5f && random01() < 0.75f) continue; // mostly along the river
             if (p.kind == Kind::Mushroom && path > 5) continue; // where they can be seen
+#ifdef EMBER
+            float fromFire = sqrtf((o.x - place.x) * (o.x - place.x) + (o.z - place.z) * (o.z - place.z));
+            if (fromFire < 1.6f + fmaxf(o.solid, p.kind <= Kind::Birch ? 1.1f : o.reach)) continue;
+#endif
             // Nothing low hangs over the path.
             if (path < 0.75f + (o.height < 4 ? o.reach : o.solid)) continue;
             bool free = true;
@@ -225,6 +257,9 @@ void growForest() {
     fillGrid(forest.around, 0, 0);
     forest.season = kSeasons[0];
     prepareTones();
+#ifdef EMBER
+    buildFire();
+#endif
 }
 
 void setLight(float clock) {
@@ -271,9 +306,11 @@ void moveForest(float time) {
             o.leanZ += 0.006f * sinf(phase * 0.77f + o.tint * 6);
         }
     }
-    Thing& orb = forest.things[forest.orb];
-    orb.blobs[0].center.y = 1.35f + 0.12f * sinf(time * 0.9f);
-    orb.height = 2.1f;
+    if (forest.orb >= 0) {
+        Thing& orb = forest.things[forest.orb];
+        orb.blobs[0].center.y = 1.35f + 0.12f * sinf(time * 0.9f);
+        orb.height = 2.1f;
+    }
     V moved = forest.light.sun - forest.gridSun;
     if (dot(moved, moved) > 0) {
         V sun = forest.light.sun;

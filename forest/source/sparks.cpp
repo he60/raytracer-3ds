@@ -1,5 +1,8 @@
 #include "forest.h"
 #include "shading.h"
+#ifdef EMBER
+#include "fire.h"
+#endif
 
 namespace {
 
@@ -54,6 +57,16 @@ void moveSparks(V head, V forward) {
         float a = hash(i * 5) * kBox, b = hash(i * 5 + 1), c = hash(i * 5 + 2) * kBox, e = hash(i * 5 + 3) * 6.28f;
         Spark& s = sparks[i];
         V p;
+#ifdef EMBER
+        if (i < 18) { // glowing bits that rise from the fire
+            float life = t * (0.28f + 0.25f * b) + e, up = life - floorf(life), spin = e * 7 + floorf(life) * 2.4f + up * 3;
+            s.position = fire.base + V{cosf(spin) * (0.12f + 0.45f * up), 0.5f + up * (1.6f + b * 1.8f), sinf(spin) * (0.12f + 0.45f * up)};
+            s.color = V{1.6f, 0.6f, 0.12f} * ((1 - up) * fire.level);
+            s.radius = 0.013f;
+            s.light = true;
+            continue;
+        }
+#endif
         if (fireflies > 0) {
             p = {a + 0.9f * sinf(t * 0.4f + e), 0.35f + b * 1.7f + 0.25f * sinf(t * 0.7f + e * 3), c + 0.9f * cosf(t * 0.33f + e * 2)};
             float blink = clamp01(0.75f + sinf(t * 1.3f + e * 5));

@@ -4,19 +4,38 @@
 #include <string.h>
 #include <algorithm>
 #include "shading.h"
+#ifdef EMBER // the game in ../ember, which has a campfire
+#include "fire.h"
+#endif
 
 #ifdef AUTOTEST
 int skip; // leaves out work, to time the rest: 1 all rays, 2 shadows
 #endif
 
+#ifdef EMBER
+#ifdef AUTOTEST
+uint32_t splitAt = 0x303030;
+#else
+constexpr uint32_t splitAt = 0x303030; // corners of a square may differ by this much before it is split
+#endif
+#endif
+
 namespace {
 
+#ifdef EMBER
+constexpr float kViewDistance = 46; // the night hides the rest
+#else
 constexpr float kViewDistance = 54;
+#endif
 constexpr int kMaxSeen = 340, kMaxStrip = 90, kMaxTile = 40;
 constexpr int kTileHeight = 16, kTiles = kHeight / kTileHeight;
 constexpr int kSlices = 10;                       // steps of the air along a ray
 constexpr int kNodeWidth = 8, kNodeHeight = 16;   // pixels between two such rays
+#ifdef EMBER
+constexpr float kExactShadows = 4;                // the moon is weak; the fire gets these rays
+#else
 constexpr float kExactShadows = 9;                // farther, the map of sunbeams is good enough
+#endif
 constexpr float kSliceScale = 0.55f;   // slice k ends at k * k * kSliceScale meters
 
 const struct { int first, min; } kSteps[kQualityCount] = {{8, 4}, {8, 2}, {4, 2}, {4, 1}, {1, 1}};
@@ -206,7 +225,12 @@ template <bool findTop> float throughTrees(V p, float* top) {
 }
 
 // Light scattered by the air between the eye and each slice, and how much gets through.
-struct Air { float ambient, sun, through; };
+struct Air {
+    float ambient, sun, through;
+#ifdef EMBER
+    float fire;
+#endif
+};
 
 // The part of the sunbeam map around a point, 0..1.
 inline float beamAt(const uint8_t* map, float x, float y, float z, float slideX, float slideZ) {
@@ -217,12 +241,31 @@ inline float beamAt(const uint8_t* map, float x, float y, float z, float slideX,
     int jx = (ix + 1) & (kShaft - 1);
     const uint8_t *a = map + iz * kShaft, *b = map + ((iz + 1) & (kShaft - 1)) * kShaft;
     int sum = 0;
+#ifdef EMBER // soft, or near trunks show the steps of the map
+    auto lit = [&](int top) { int v = h - top + 6; return v < 0 ? 0 : v > 12 ? 12 : v; };
+    sum = lit(a[ix]) * (16 - fx) * (16 - fz) + lit(a[jx]) * fx * (16 - fz) + lit(b[ix]) * (16 - fx) * fz + lit(b[jx]) * fx * fz;
+    return sum * (1.0f / (256 * 12));
+#endif
     if (a[ix] <= h) sum += (16 - fx) * (16 - fz);
     if (a[jx] <= h) sum += fx * (16 - fz);
     if (b[ix] <= h) sum += (16 - fx) * fz;
     if (b[jx] <= h) sum += fx * fz;
     return sum * (1.0f / 256);
 }
+
+#ifdef EMBER
+// Twice a base-2 logarithm with 7 bits after the point, straight between powers of 2.
+inline int level2(float v) {
+    int32_t bits;
+    memcpy(&bits, &v, 4);
+    return (bits >> 16) - (127 << 7);
+}
+inline Skin skinAt(SkinKind kind, float u, float v, int level) {
+    return {(uint16_t)(int)(v * 256), (uint16_t)(int)(u * 256), (uint16_t)(level < 0 ? 0 : level > kSkinNone ? kSkinNone : level), kind};
+}
+constexpr Skin kPlain = {0, 0, kSkinNone, 0};
+Skin borderSkins[2][kChunksPerEye + 1][kHeight + 1];
+#endif
 
 struct Tracer {
     Worker& w;
@@ -275,7 +318,10 @@ struct Tracer {
                 float g = 0.5f + 0.5f * dot(d, light.sun), g2 = g * g, g4 = g2 * g2;
                 float glow = 0.25f + 0.55f * g4 + 1.9f * g4 * g4 * g4 * g4; // haze shines towards the sun
                 Air* out = air[i][j];
-                Air sum = {0, 0, 1};
+                Air sum = {0, 0, 1}; // the rest is 0
+#ifdef EMBER
+                FireGlow burning(eye, d);
+#endif
                 out[0] = sum;
                 float t = 0;
                 for (int k = 1; k <= kSlices; k++) {
@@ -283,6 +329,9 @@ struct Tracer {
                     float step = (2 * k - 1) * kSliceScale / parts;
                     for (int i = 0; i < parts; i++) {
                         float at = t + step * 0.5f, y = eye.y + d.y * at;
+#ifdef EMBER
+                        float shine = fire.level > 0 ? burning.step(t, t + step) : 0;
+#endif
                         t += step;
                         if (y < 0) y = -y; // the rest of the way after the river's mirror
                         if (y > 15) continue; // clear air
@@ -290,6 +339,9 @@ struct Tracer {
                         float amount = (light.haze * (1 - y * (1 / 15.0f)) + light.mist * m * m) * step;
                         float lost = sum.through * amount / (1 + amount);
                         sum.through -= lost;
+#ifdef EMBER
+                        sum.fire += lost * shine;
+#endif
                         sum.ambient += lost;
                         sum.sun += lost * glow * beamAt(map, eye.x + d.x * at, y, eye.z + d.z * at, slideX, slideZ);
                     }
@@ -314,9 +366,19 @@ struct Tracer {
             return (a[0].*v * wa + b[0].*v * wb + c[0].*v * wc + d[0].*v * wd) * g +
                    (a[1].*v * wa + b[1].*v * wb + c[1].*v * wc + d[1].*v * wd) * f;
         };
-        return {blend(&Air::ambient), blend(&Air::sun), blend(&Air::through)};
+        return {blend(&Air::ambient), blend(&Air::sun), blend(&Air::through)
+#ifdef EMBER
+                , blend(&Air::fire)
+#endif
+        };
     }
-    V veil(const Air& a) const { return forest.light.skyLow * (a.ambient * 0.5f) + forest.light.beam * a.sun; }
+    V veil(const Air& a) const {
+        V c = forest.light.skyLow * (a.ambient * 0.5f) + forest.light.beam * a.sun;
+#ifdef EMBER
+        c = c + fire.color * (a.fire * 0.11f);
+#endif
+        return c;
+    }
 
     V sky(V d) const {
         const Light& l = forest.light;
@@ -347,8 +409,12 @@ struct Tracer {
         return mix(sky(d), forest.season.pineDark * forest.light.ambient, cover);
     }
 
-    V fireflies(V p, V n) const {
+    V smallLights(V p, V n, V d, float wrap, float glow, float bump) const { // and the fire
+#ifdef EMBER
+        V sum = fireLight(p + n * 0.04f, n, d, wrap, glow, bump, w.rays);
+#else
         V sum = {0, 0, 0};
+#endif
         for (int i = 0; i < forest.lampCount; i++) {
             V to = forest.lamps[i].position - p;
             float d2 = dot(to, to);
@@ -373,22 +439,27 @@ struct Tracer {
         c = c * (0.45f + 1.1f * detail);
         if (s.snow > 0) c = mix(c, {0.55f, 0.61f, 0.7f}, clamp01(1.15f - path * 0.35f + (detail - broad) * 0.8f));
         if (bank < 0.35f) c = c * (0.45f + 1.57f * fmaxf(bank, 0)); // wet
-        float sun = l.sun.y * shine(p, shadows && t < kExactShadows, 0);
+        float sun = l.sun.y * shine(p, t, shadows, 0);
         V n = {0, 1, 0};
-        return c * (l.ambient * (0.75f + 0.25f * sun) + l.sunColor * sun + fireflies(p, n));
+        float bump = 0;
+        return c * (l.ambient * (0.75f + 0.25f * sun) + l.sunColor * sun + smallLights(p, n, n, 0.32f, 0, bump));
     }
 
     // How much sun reaches p. "bias": meters that the map may be wrong by, inside a tree.
-    float shine(V p, bool exact, float bias) const {
-        if (!exact) {
+    float shine(V p, float t, bool shadows, float bias) const {
+        auto fromMap = [&] {
             const V& sun = forest.light.sun;
             float invUp = 1 / sun.y;
             return beamAt(forest.shafts[forest.shaftShown], p.x, p.y + bias, p.z, sun.x * invUp, sun.z * invUp);
-        }
+        };
+        if (!shadows || t >= kExactShadows) return fromMap();
 #ifdef AUTOTEST
         if (skip & 2) return 1;
 #endif
         w.rays++;
+#ifdef EMBER // one kind fades into the other, or a circle would follow the walker
+        if (t > kExactShadows - 1) return throughTrees<false>(p, nullptr) * (kExactShadows - t) + fromMap() * (1 - kExactShadows + t);
+#endif
         return throughTrees<false>(p, nullptr);
     }
 
@@ -407,6 +478,9 @@ struct Tracer {
             return seen * mix({0.86f, 0.88f, 0.92f}, {1, 1, 1}, f * f * f);
         }
         if (trunk) {
+#ifdef EMBER
+            if (o.kind != Kind::Birch) keep = 0; // the pattern does this now
+#endif
             float bark = keep > 0 ? noise((h.local.x + h.local.z) * 40 + o.tint * 99, h.local.y * (o.kind == Kind::Birch ? 26 : 5)) : 0.5f;
             bark = 0.5f + (bark - 0.5f) * keep;
             if (o.kind == Kind::Birch) c = mix({0.5f, 0.47f, 0.4f}, {0.035f, 0.03f, 0.03f}, clamp01((0.42f - bark) * 9));
@@ -439,6 +513,9 @@ struct Tracer {
             c = h.back ? V{0.4f, 0.32f, 0.22f} : spots > 0.6f ? V{0.75f, 0.7f, 0.6f} : V{0.55f, 0.03f, 0.015f};
         } else { // leaves of birches and bushes
             float leaves = 0.5f + 0.8f * (noise(h.local.x * 4 + o.tint * 99, h.local.z * 4 - h.local.y * 5) - 0.5f);
+#ifdef EMBER
+            keep = 0;
+#endif
             if (keep > 0) leaves += (noise(h.local.x * 26 + h.local.y * 15 + o.tint * 99, h.local.z * 26 - h.local.y * 19) - 0.5f) * 1.5f * keep;
             leaves = clamp01(leaves);
             c = mix(s.leafA, s.leafB, clamp01(o.tint * 1.6f - 0.4f + (leaves - 0.5f)));
@@ -454,8 +531,8 @@ struct Tracer {
             float g = dot(d, l.sun);
             if (g > 0) direct += glow * g * g; // leaves light up in front of the sun
         }
-        if (direct > 0) direct *= shine(p + n * 0.04f, shadows && t < kExactShadows, 0.5f);
-        return c * (l.ambient * (open * (0.7f + 0.3f * n.y)) + l.sunColor * direct + fireflies(p, n));
+        if (direct > 0) direct *= shine(p + n * 0.04f, t, shadows, 0.5f);
+        return c * (l.ambient * (open * (0.7f + 0.3f * n.y)) + l.sunColor * direct + smallLights(p, n, d, wrap * 0.4f, glow * 0.7f, 0));
     }
 
     // Any ray, walking from cell to cell. Only the mirror ball needs it.
@@ -529,7 +606,53 @@ struct Tracer {
         }
     }
 
-    V trace(int x, int y, V d, uint32_t& id) const {
+#ifdef EMBER
+    // The flames are drawn over what is behind them.
+    V trace(int x, int y, V d, uint32_t& id, Skin& skin) const {
+        float t;
+        skin = kPlain;
+        V c = traceForest(x, y, d, id, t, skin), f = flames(eye, d, t);
+        if (f.x > 0.02f) { id = 6; skin = kPlain; c = c * (1 - 0.3f * clamp01(f.x)) + f; }
+        return c;
+    }
+#else
+    V trace(int x, int y, V d, uint32_t& id) const { float t; return traceForest(x, y, d, id, t); }
+#endif
+
+#ifdef EMBER
+    // The pattern on a thing. Returns which side of the square around it is used, as each has its own.
+    int skinOf(const Hit& h, V d, float through, Skin& skin) const {
+        const Thing& o = *h.thing;
+        if (o.kind == Kind::Mushroom) return 0;
+        float facing = fabsf(dot(h.n, d)), size = h.t * kPixel * kSkinScale;
+        int level = level2(size * size / (facing + 0.1f)) + (int)((1 - through) * 700), face = 0;
+        if (level >= kSkinNone) return 0;
+        float u, v;
+        SkinKind kind;
+        if (h.part < o.coneCount) {
+            bool trunk = h.part == 0 || o.kind != Kind::Pine;
+            kind = !trunk ? kSkinNeedles : o.kind == Kind::Birch ? kSkinBirch : kSkinBark;
+            u = turnOf(h.n.x, h.n.z) * (trunk ? 64 : 64 * 6);
+            v = h.local.y * (trunk ? kSkinScale : kSkinScale * 1.4f);
+        } else {
+            kind = o.kind == Kind::Rock ? kSkinRock : kSkinLeaves;
+            float ax = fabsf(h.n.x), ay = fabsf(h.n.y), az = fabsf(h.n.z);
+            face = ay >= ax && ay >= az ? 0 : ax > az ? 1 : 2;
+            u = (face == 1 ? h.local.z : h.local.x) * kSkinScale;
+            v = (face == 0 ? h.local.z : h.local.y) * kSkinScale;
+        }
+        if (forest.season.snow > 0 && (kind == kSkinNeedles || kind == kSkinLeaves)) level = (level + 150 > kSkinNone) ? kSkinNone : level + 150; // covered
+        skin = skinAt(kind, u, v, level);
+        return face;
+    }
+#endif
+
+#ifdef EMBER
+    V traceForest(int x, int y, V d, uint32_t& id, float& reached, Skin& skin) const {
+#else
+    V traceForest(int x, int y, V d, uint32_t& id, float& reached) const {
+#endif
+        reached = kFar;
 #ifdef AUTOTEST
         if (skip & 1) { id = 1; return {0, 0, 0}; }
 #endif
@@ -538,10 +661,15 @@ struct Tracer {
         if (ground < kViewDistance) hit.t = ground;
         closestSeen(d, y, hit);
         if (hit.thing) {
+            reached = hit.t;
             const Hit& h = hit;
             Air a = airAt(x, y, h.t);
             // Far things need no exact outline in thick air.
             id = a.through < 0.45f ? 4 : 8 + ((h.thing - forest.things) * 7 + (h.t < 10 ? h.part * 3 : 0)) % 240;
+#ifdef EMBER
+            int face = skinOf(h, d, a.through, skin);
+            if (face && a.through >= 0.45f && h.t < 10) id = 8 + (id - 8 + face * 79) % 240;
+#endif
             return thingColor(h, eye + d * h.t, d, h.t, true, true) * a.through + veil(a);
         }
         if (ground >= kViewDistance) {
@@ -556,15 +684,21 @@ struct Tracer {
             float t = (kWater - eye.y) / d.y;
             V q = eye + d * t;
             float edge = riverDistance(q.x, q.z);
-            if (edge < 0) { id = 3; return river(x, y, d, q, t, edge); }
+            if (edge < 0) { id = 3; reached = t; return river(x, y, d, q, t, edge, id); }
             ground = t; p = q; bank = 0; // the side of the bank
             id = 5;
         }
+        reached = ground;
         Air a = airAt(x, y, ground);
+#ifdef EMBER
+        float size = ground * kPixel * kSkinScale; // the ground is seen at a low angle: longer than wide
+        skin = skinAt(forest.season.snow > 0 ? kSkinSnow : kSkinFloor, p.x * kSkinScale, p.z * kSkinScale,
+                      level2(size * size * (0.6f + ground * 0.6f)) + (int)((1 - a.through) * 700));
+#endif
         return groundColor(p, ground, bank, true) * a.through + veil(a);
     }
 
-    V river(int x, int y, V d, V p, float t, float edge) const {
+    V river(int x, int y, V d, V p, float t, float edge, uint32_t& id) const {
         const Light& l = forest.light;
         // Ripples only tilt the reflection up and down, as they mostly seem to do at low angles.
         // The reflected ray then stays in this strip and can use its list.
@@ -579,11 +713,15 @@ struct Tracer {
         V seen;
         if (hit.thing) seen = thingColor(hit, p + r * hit.t, r, t + hit.t, fullReflections, false);
         else { uint32_t unused; seen = distance(r, unused); }
+#ifdef EMBER
+        V burning = flames(p, r, hit.t);
+        if (burning.x > 0.02f) { id = 7; seen = seen + burning; }
+#endif
         float f = clamp01(1 + d.y); // more like a mirror at low angles
         f *= f;
         f = 0.1f + 0.9f * f * f;
         // Shallow water shows the bed.
-        float depth = clamp01(-edge * 0.9f), light = shine(p, t < kExactShadows, 0);
+        float depth = clamp01(-edge * 0.9f), light = shine(p, t, true, 0);
         V bed = mix(V{0.12f, 0.09f, 0.045f}, V{0.008f, 0.03f, 0.03f}, depth) * (0.55f + 0.9f * noise(p.x * 12, p.z * 12 + wave * 2));
         bed = bed * (l.ambient + l.sunColor * (0.6f * light));
         V c = bed * (near.through * (1 - f)) + veil(near) + (seen * far.through + veil(far) - veil(near)) * f;
@@ -621,35 +759,78 @@ struct Drawer {
     V columns[kChunkWidth + 1];
     float columnSize[kChunkWidth + 1];
 
+#ifdef EMBER
+    Skin* skinBorders; // of the left border; those of the right one follow
+    Skin& skinSlot(int x, int y) {
+        Skin* column = x == 0 ? skinBorders : x == kChunkWidth ? skinBorders + kHeight + 1 : tracer.w.skins + (x >> shift) * rows;
+        return column[y >> shift];
+    }
+    static Skin halfway(Skin a, Skin b) {
+        return {(uint16_t)(a.u + (int16_t)(b.u - a.u) / 2), (uint16_t)(a.v + (int16_t)(b.v - a.v) / 2), (uint16_t)((a.level + b.level) / 2), a.kind};
+    }
+    // Another thread can own the point on a border: its pattern must be there before its color.
+    static void publish(Sample& p, Sample v) { __atomic_store_n(&p, v, __ATOMIC_RELEASE); }
+    static Sample look(Sample& p) { return __atomic_load_n(&p, __ATOMIC_ACQUIRE); }
+#endif
+
     Sample& slot(int x, int y) {
         Sample* column = x == 0 ? leftBorder : x == kChunkWidth ? rightBorder : tracer.w.grid + (x >> shift) * rows;
         return column[y >> shift];
     }
     Sample at(int x, int y) {
         Sample& p = slot(x, y);
+#ifdef EMBER
+        bool shared = !(x & (kChunkWidth - 1));
+        Sample v = shared ? look(p) : p;
+#else
         Sample v = p;
+#endif
         if (!v) {
             float sy = (y + 0.5f - kHeight / 2) * kPixel;
             V d = (columns[x] + cam.up * sy) * (1 / sqrtf(columnSize[x] + sy * sy));
             uint32_t id;
+#ifdef EMBER
+            V c = tracer.trace(x, y, d, id, skinSlot(x, y));
+#else
             V c = tracer.trace(x, y, d, id);
+#endif
             float grey = c.x * 0.25f + c.y * 0.65f + c.z * 0.1f;
             c = V{grey, grey, grey} + (c - V{grey, grey, grey}) * forest.saturation;
-            p = v = id << 24 | tone(c.x) << 16 | tone(c.y) << 8 | tone(c.z);
+            v = id << 24 | tone(c.x) << 16 | tone(c.y) << 8 | tone(c.z);
+#ifdef EMBER
+            if (shared) publish(p, v); else
+#endif
+            p = v;
             tracer.w.pixels++;
         }
         return v;
     }
 
+#ifdef EMBER
+    static bool agree(Sample a, Sample b) { return !((a ^ b) >> 24) && !(subBytes(difference(a, b), splitAt) & 0xFFFFFF); }
+#else
     static bool agree(Sample a, Sample b) { return !((a ^ b) >> 24) && !(difference(a, b) & 0xF0F0F0); }
+#endif
 
     // The point halfway between two others: traced only when they differ. Both squares that share
     // this edge decide the same way, so they still fit together.
+#ifdef EMBER
+    Sample between(int x, int y, Sample a, Sample b, const Skin& from, const Skin& to) {
+#else
     Sample between(int x, int y, Sample a, Sample b) {
+#endif
         if (!agree(a, b)) return at(x, y);
         Sample& p = slot(x, y);
         Sample v = p;
+#ifdef EMBER
+        if (!v) {
+            v = (a & b) + ((a ^ b) >> 1 & 0x7F7F7F);
+            skinSlot(x, y) = halfway(from, to);
+            publish(p, v);
+        }
+#else
         if (!v) p = v = (a & b) + ((a ^ b) >> 1 & 0x7F7F7F);
+#endif
         return v;
     }
 
@@ -657,6 +838,17 @@ struct Drawer {
     void cell(int x, int y, int step, Sample a, Sample b, Sample c, Sample d) {
         if (step > minStep && !(agree(a, b) && agree(a, c) && agree(a, d) && agree(b, c))) {
             int h = step / 2;
+#ifdef EMBER
+            const Skin &sa = skinSlot(x, y), &sb = skinSlot(x + step, y), &sc = skinSlot(x, y + step), &sd = skinSlot(x + step, y + step);
+            Sample left = between(x, y + h, a, c, sa, sc), right = between(x + step, y + h, b, d, sb, sd);
+            Sample low = between(x + h, y, a, b, sa, sb), high = between(x + h, y + step, c, d, sc, sd), middle = at(x + h, y + h);
+            if (h == 1) {
+                uint32_t* out = fb + x * kHeight + y;
+                out[0] = paint(a, sa); out[1] = paint(left, skinSlot(x, y + 1));
+                out[kHeight] = paint(low, skinSlot(x + 1, y)); out[kHeight + 1] = paint(middle, skinSlot(x + 1, y + 1));
+                return;
+            }
+#else
             Sample left = between(x, y + h, a, c), right = between(x + step, y + h, b, d);
             Sample low = between(x + h, y, a, b), high = between(x + h, y + step, c, d), middle = at(x + h, y + h);
             if (h == 1) { // pixels: only their first corner is shown
@@ -665,6 +857,7 @@ struct Drawer {
                 out[kHeight] = low << 8 | 0xFF; out[kHeight + 1] = middle << 8 | 0xFF;
                 return;
             }
+#endif
             cell(x, y, h, a, low, left, middle);
             cell(x, y + h, h, left, middle, c, high);
             cell(x + h, y, h, low, b, middle, right);
@@ -672,6 +865,31 @@ struct Drawer {
             return;
         }
         uint32_t* out = fb + x * kHeight + y;
+#ifdef EMBER
+        if (step == 1) { *out = paint(a, skinSlot(x, y)); return; }
+#ifdef AUTOTEST
+        if (skip & 4) {} else
+#endif
+        if (!set.showRays && !(((a ^ b) | (a ^ c) | (a ^ d)) >> 24)) {
+            const Skin &sa = skinSlot(x, y), &sb = skinSlot(x + step, y), &sc = skinSlot(x, y + step), &sd = skinSlot(x + step, y + step);
+            if ((sa.level < kSkinNone || sb.level < kSkinNone || sc.level < kSkinNone || sd.level < kSkinNone) &&
+                sa.kind == sb.kind && sa.kind == sc.kind && sa.kind == sd.kind) {
+                if (step == 2) cover<1>(out, a, b, c, d, sa, sb, sc, sd);
+                else if (step == 4) cover<2>(out, a, b, c, d, sa, sb, sc, sd);
+                else cover<3>(out, a, b, c, d, sa, sb, sc, sd);
+                return;
+            }
+        } else if (step == 2 && !set.showRays) { // an edge: the pattern goes on from the first corner
+            const Skin& sa = skinSlot(x, y);
+            if (sa.level < kSkinNone) {
+                Skin sb = sa, sc = sa, sd = sa;
+                int far = 512 << (sa.level >> 8);
+                sb.v += far; sc.u += far; sd.u += far; sd.v += far;
+                cover<1>(out, a, b, c, d, sa, sb, sc, sd);
+                return;
+            }
+        }
+#endif
         if (step == 1) { *out = a << 8 | 0xFF; return; }
         if (set.showRays) {
             for (int i = 0; i < step; i++)
@@ -681,6 +899,54 @@ struct Drawer {
         else if (step == 4) fill<2>(out, a, b, c, d);
         else fill<3>(out, a, b, c, d);
     }
+
+#ifdef EMBER
+    // The pattern at a point, between two of its levels: brightness for red and blue in the low half, for green in the high one.
+    static inline uint32_t pattern(const uint16_t* a, const uint16_t* b, uint32_t uv, int l, uint32_t part) {
+        uint32_t p = a[(uv & 0xFFFF) >> (8 + l) << (8 - l) | uv >> (24 + l)], q = b[(uv & 0xFFFF) >> (9 + l) << (7 - l) | uv >> (25 + l)];
+        p = (p | p << 8) & 0xFF00FF; q = (q | q << 8) & 0xFF00FF;
+        return (p * (256 - part) + q * part) >> 8;
+    }
+    static inline uint32_t apply(uint32_t rb, uint32_t g, uint32_t m) {
+        rb = rb * (m & 0xFF) >> 7 & 0x1FF01FF; g = g * (m >> 16) >> 7;
+        asm("usat16 %0, #8, %1" : "=r"(rb) : "r"(rb));
+        if (g > 255) g = 255;
+        return rb << 8 | g << 16 | 0xFF;
+    }
+    static uint32_t paint(Sample a, const Skin& s) {
+        if (s.level >= kSkinNone) return a << 8 | 0xFF;
+        return apply(a & 0xFF00FF, a >> 8 & 0xFF, pattern(skinLevels[s.kind][s.level >> 8], skinLevels[s.kind][(s.level >> 8) + 1], (uint32_t)s.u << 16 | s.v, s.level >> 8, s.level & 255));
+    }
+    // Like "fill", with the pattern over it.
+    template <int log> static void cover(uint32_t* out, Sample a, Sample b, Sample c, Sample d, const Skin& sa, const Skin& sb, const Skin& sc, const Skin& sd) {
+        constexpr uint32_t M = 0xFF00FF;
+        constexpr int size = 1 << log;
+        const uint16_t* const* levels = skinLevels[sa.kind];
+        uint32_t rbA = (a & M) << log, rbC = (c & M) << log, gA = (a >> 8 & 0xFF) << log, gC = (c >> 8 & 0xFF) << log;
+        uint32_t rbAB = (b & M) - (a & M), rbCD = (d & M) - (c & M);
+        uint32_t gAB = (b >> 8 & 0xFF) - (a >> 8 & 0xFF), gCD = (d >> 8 & 0xFF) - (c >> 8 & 0xFF);
+        // Patterns repeat, so the short way from one corner to the next is the right one. u and v share one
+        // number: what one spills into the other is far smaller than a texel.
+        auto edge = [](uint16_t p, uint16_t q) { return (int)(int16_t)(q - p); };
+        auto both = [](int u, int v) { return ((uint32_t)u << 16) + (uint32_t)v; };
+        uint32_t uv = both(sa.u, sa.v), uvAB = both(edge(sa.u, sb.u) >> log, edge(sa.v, sb.v) >> log);
+        uint32_t uvStep = both(edge(sa.u, sc.u) >> log, edge(sa.v, sc.v) >> log);
+        uint32_t bend = both((edge(sb.u, sd.u) - edge(sa.u, sc.u)) >> 2 * log, (edge(sb.v, sd.v) - edge(sa.v, sc.v)) >> 2 * log);
+        int level = (sa.level + sb.level + sc.level + sd.level) >> 2;
+        const int l = level >> 8, part = level & 255;
+        const uint16_t *near = levels[l], *far = levels[l + 1];
+        for (int i = 0; i < size; i++, out += kHeight) {
+            uint32_t rb = rbA << log, rbStep = rbC - rbA, g = gA << log, gStep = gC - gA, at = uv;
+#pragma GCC unroll 8
+            for (int j = 0; j < size; j++) {
+                out[j] = apply(rb >> 2 * log & M, g >> 2 * log, pattern(near, far, at, l, part));
+                rb += rbStep; g += gStep; at += uvStep;
+            }
+            rbA += rbAB; rbC += rbCD; gA += gAB; gC += gCD; uv += uvAB; uvStep += bend;
+        }
+    }
+#endif
+
 
     // Red and blue share one number, green has its own; each step adds a constant.
     template <int log> static void fill(uint32_t* out, Sample a, Sample b, Sample c, Sample d) {
@@ -765,7 +1031,12 @@ void prepareView(int eye, const Camera& c) {
     static Key keys[kMaxSeen];
     for (int i = 0; i < forest.count; i++) {
         const Thing& o = forest.things[i];
-        float limit = (o.kind == Kind::Mushroom ? 9 : o.height < 1.5f ? 28 : kViewDistance) + o.reach;
+        #ifdef EMBER
+        constexpr float tiny = 20; // their shadows in the light of the fire can be seen from far
+#else
+        constexpr float tiny = 9;
+#endif
+        float limit = (o.kind == Kind::Mushroom ? tiny : o.height < 1.5f ? 28 : kViewDistance) + o.reach;
         for (int sx = -1; sx <= 1; sx++) {
             float x = o.x + sx * kTile - c.eye.x;
             if (fabsf(x) > limit) continue;
@@ -837,6 +1108,9 @@ void renderChunk(Worker& w, Borders& b, const Scene&, const Camera& c, const Set
     int rows = kHeight / least + 1;
     memset(w.grid, 0, kChunkWidth / least * rows * sizeof(Sample));
     Drawer d{tracer, c, set, least, least >> 1, rows, b.points[chunk], b.points[chunk + 1], fb + x0 * kHeight, {}, {}};
+#ifdef EMBER
+    d.skinBorders = borderSkins[&c == views[1].camera][chunk];
+#endif
     for (int x = 0; x <= kChunkWidth; x += least) {
         float sx = columnAngle(c, x0 + x + 0.5f);
         d.columns[x] = c.forward + c.right * sx;
