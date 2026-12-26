@@ -5,19 +5,28 @@ graphics chip is not used. Six scenes show mirrors, refracting glass, soft shado
 
 ![Six scenes: mirror balls, glass, reflective floors and water](images/raytracer.png)
 
-**Download:** the [latest release](https://github.com/he60/raytracer-3ds/releases/latest) has this demo and
-Ray Forest, ready to copy to the `3ds` folder of an SD card.
+**Download:** the [latest release](https://github.com/he60/raytracer-3ds/releases/latest) has Ember, Ray Forest
+and this demo, ready to copy to the `3ds` folder of an SD card.
+
+## Ember
+
+![Four pictures of Ember: a campfire at night, three standing stones, ice in the snow, and the fire up close](images/ember.png)
+
+A small, slightly eerie story game, in [`ember/`](ember/README.md). You wake beside a dead fire in an endless night,
+and a light shines in the river that is not there above it. It has five parts and two endings, and takes about
+15 minutes. Nobody dies. The fire, the torch and the moon all cast traced shadows, and the story needs them.
+It is made for the New 3DS.
 
 ## Ray Forest
 
 ![A ray-traced forest at dawn, with a mirror ball over a river, in summer and in winter](images/ray-forest.png)
 
-A second program, in [`forest/`](forest/README.md): walk along a river through an endless ray-traced forest,
+An endless walk, in [`forest/`](forest/README.md): follow a river through a ray-traced forest,
 in autumn, summer or winter and at any time of day. It has sunbeams, soft shadows, reflections in the water
 and fireflies at night. On a New 3DS it runs at about 27 frames per second in Balanced and 13 in Sharp, at
 dawn with 3D off.
 
-The rest of this page is about the first demo, Ray Tracer 3D.
+The rest of this page is about the first program, Ray Tracer 3D.
 
 ## Controls
 
