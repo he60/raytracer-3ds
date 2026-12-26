@@ -34,4 +34,4 @@ was cut from them. Without its keeper whole, the sun cannot rise. The player is 
 3. Part 2, playable from start to end. (Built; about two minutes for one who never stops.)
 4. Part 3, playable from start to end. (Built; about two minutes for one who never stops.)
 5. Part 4, playable from start to end. (Built; a little over two minutes for one who never stops.)
-6. Part 5.
+6. Part 5, both endings. (Built; the whole game takes nine minutes for one who never stops.)

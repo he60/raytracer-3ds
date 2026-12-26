@@ -6,7 +6,8 @@ enum Step {
     kAsleep, kAshes, kDark, kSeen, kCalls, kWaits, kRises, kLeads, kAsks, kDives, kBurns, kSits, kEnd, kStays,
     kCarries, kReads, kFigure, kFollows, kStones, kHours, kDigs, kFound, kReturns, kFeeds, kSnows, kEnd2, kWinter,
     kPrintsGo, kGrove, kTurns, kBlocked, kYields, kMelts, kBrings, kWarms, kGlows, kEnd3, kThaw,
-    kRefuses, kListens, kFinds, kHolds, kKnows, kHomeward, kStands, kComes, kWhole, kEnd4, kDawn, kStepCount
+    kRefuses, kListens, kFinds, kHolds, kKnows, kHomeward, kStands, kComes, kWhole, kEnd4, kDawn,
+    kBreaks, kMorning, kGone, kKeeps, kEnd5, kStepCount
 };
 extern const char* const kStepNames[kStepCount];
 
@@ -22,6 +23,8 @@ struct Story {
     bool free = false;            // the player can walk and look
     int finished = 0;             // the part that is done, to be saved
     float turn = 0;               // set by the program: 1 while R is held, -1 for L
+    float moved = 0;              // meters that the player was led in this moment
+    float title = 0;              // brightness of the name at the very end
     float sparks = 1;             // how many fireflies are awake
 };
 extern Story story;

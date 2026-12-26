@@ -27,17 +27,32 @@ V moonAt(float hour) {
 }
 
 void moveMoon() {
-    setLight(3);
+    setLight(moon.clock);
     Light& l = forest.light;
-    l.sun = moonAt(moon.hour);
-    l.ambient = l.ambient * 0.5f; l.sunColor = l.sunColor * moon.light; l.beam = l.beam * (moon.light * 0.86f); // darker than in Ray Forest, so that the fire counts
-    l.skyLow = l.skyLow * 0.5f; l.skyHigh = l.skyHigh * 0.6f;
+    float clock = moon.clock - 4 * floorf(moon.clock / 4), day = 1 - l.night, more = 1; // darker than in Ray Forest at night, so that the fire counts
+    if (clock >= 2.45f && clock < 3.55f) { l.sun = moonAt(moon.hour); more = moon.light; }
+    else if (clock >= 3.55f) { // the sun comes up behind the river, first red
+        float up = (clock - 3.55f) / 0.45f, red = 4 * up * (1 - up);
+        l.sun = normalize(mix({0.86f, 0.33f, -0.40f}, {0.80f, 0.42f, -0.42f}, up));
+        l.sunColor = l.sunColor * V{1, 0.45f + 0.55f * up, 0.25f + 0.75f * up};
+        l.skyLow = l.skyLow + V{0.42f, 0.13f, 0.07f} * red;
+        l.beam = l.beam * V{1, 0.6f + 0.4f * up, 0.4f + 0.6f * up};
+    }
+    float keep = 0.5f + 0.5f * day;
+    l.ambient = l.ambient * keep; l.sunColor = l.sunColor * more; l.beam = l.beam * (more * (0.86f + 0.14f * day));
+    l.skyLow = l.skyLow * keep; l.skyHigh = l.skyHigh * (0.6f + 0.4f * day);
     if (moon.dark > 0) {
         float left = 1 - 0.5f * moon.dark;
         l.ambient = l.ambient * left; l.skyLow = l.skyLow * (left * left); l.skyHigh = l.skyHigh * (left * left);
         l.mist *= 1 - 0.5f * moon.dark;
     }
-    forest.saturation = 1.15f;
+    if (moon.glare > 0) {
+        // Bright mist that comes closer, until there is only light.
+        float g = moon.glare, g2 = g * g;
+        l.haze += 4 * g2 * g2 * g2 + 0.15f * g2;
+        l.skyLow = mix(l.skyLow, {4, 3.8f, 3.5f}, g2); l.skyHigh = mix(l.skyHigh, {3, 2.9f, 2.7f}, g2);
+    }
+    forest.saturation = 1.15f + 0.15f * day;
 }
 
 V shadePlace(float way) {
@@ -108,13 +123,22 @@ void placeStones() {
 bool moveShade() {
     static bool was = false;
     static V before = {0, 0, 0};
-    static float turned = 0;
+    static float turned = 0, tall = 1;
     Thing& s = forest.things[kShadeThing];
     s.x = shade.at.x - kTile * floorf(shade.at.x / kTile); s.z = shade.at.z - kTile * floorf(shade.at.z / kTile);
+    if (tall != shade.tall) { // sitting down: everything gets lower
+        float k = shade.tall / tall;
+        for (int i = 0; i < s.coneCount; i++) {
+            Cone& c = s.cones[i];
+            c.apex *= k; c.low *= k; c.top *= k; c.slope /= k; c.slope2 = c.slope * c.slope;
+        }
+        s.blobs[4].center.y = 1.95f * shade.tall;
+        s.height = kShadeTall * shade.tall;
+    }
     V side = {cosf(shade.turn), 0, -sinf(shade.turn)};
-    for (int i = 0; i < 4; i++) s.blobs[i].center = side * ((i & 1 ? -1 : 1) * (i < 2 ? 0.13f : 0.29f)) + V{0, i < 2 ? 1.55f : 0.95f, 0};
+    for (int i = 0; i < 4; i++) s.blobs[i].center = side * ((i & 1 ? -1 : 1) * (i < 2 ? 0.13f : 0.29f)) + V{0, (i < 2 ? 1.55f : 0.95f) * shade.tall, 0};
     V moved = shade.at - before;
-    bool changed = shade.there != was || (shade.there && (dot(moved, moved) > 0 || turned != shade.turn));
-    was = shade.there; before = shade.at; turned = shade.turn;
+    bool changed = shade.there != was || (shade.there && (dot(moved, moved) > 0 || turned != shade.turn || tall != shade.tall));
+    was = shade.there; before = shade.at; turned = shade.turn; tall = shade.tall;
     return changed;
 }

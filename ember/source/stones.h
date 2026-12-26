@@ -8,14 +8,15 @@ struct Stones { V end; const Thing* stones[3]; float x; };
 extern Stones stones;
 void placeStones();              // clears the forest around them; before the grids are filled
 
-struct Moon { float hour = 0, light = 0.7f, dark = 0; }; // hour: 0 when the story begins. dark: 1 without a moon, even the sky is black
+struct Moon { float hour = 0, light = 0.7f, dark = 0, clock = 3, glare = 0; }; // hour: 0 when the story begins. dark: 1 without a moon, even the sky is black.
+// clock: as for setLight, 3 is the night and 4 the morning. glare: 1 when the light is all that can be seen
 extern Moon moon;
 constexpr float kMoonAim = 0.62f; // the hour of the three stones
 V moonAt(float hour);
 void moveMoon();                 // sets the light of the night
 
 // A person who is not there: only light sees them.
-struct Shade { bool there = false; V at = {0, 0, 0}; float turn = 0; };
+struct Shade { bool there = false; V at = {0, 0, 0}; float turn = 0, tall = 1; };
 extern Shade shade;
 constexpr float kShadeTall = 2.12f;
 V shadePlace(float way);         // where it is met first: on the path, in the light of the moon

@@ -24,7 +24,7 @@ Spark sparks[kSparks];
 Spark flakes[kFlakes];
 V lit(V at) { // snow in the light of the fire and of the torch
     V to = fire.light - at, to2 = torch.light - at;
-    return V{0.3f, 0.36f, 0.48f} * ((0.5f + 0.6f * moon.light) * (1 - 0.35f * moon.dark)) + fire.color * (fire.power * 0.3f / (1 + dot(to, to))) + torch.color * (torch.power * (lantern.on ? 0.5f : 0.2f) / (1 + dot(to2, to2)));
+    return V{0.3f, 0.36f, 0.48f} * ((0.5f + 0.6f * moon.light) * (1 - 0.35f * moon.dark) + 2 * (1 - forest.light.night)) + fire.color * (fire.power * 0.3f / (1 + dot(to, to))) + torch.color * (torch.power * (lantern.on ? 0.5f : 0.2f) / (1 + dot(to2, to2)));
 }
 #endif
 
@@ -68,7 +68,12 @@ void dot2d(uint32_t* fb, float x, float y, float radius, V color, bool light) {
 void moveSparks(V head, V forward) {
     const Light& l = forest.light;
     float t = forest.time;
+#ifdef EMBER
+    bool snow = forest.season.snow > 0.85f; // the last flakes fall before it melts
+    float falling = clamp01((forest.season.snow - 0.85f) * 8);
+#else
     bool snow = forest.season.snow > 0;
+#endif
     float fireflies = snow ? 0 : clamp01(l.night * 2 - 0.8f), day = 0.15f + 0.85f * (1 - l.night);
 #ifdef EMBER
     fireflies *= forest.fireflies;
@@ -90,7 +95,7 @@ void moveSparks(V head, V forward) {
             Spark& s = flakes[i];
             s.position = {head.x + dx, 5 - fmodf(down, 5), head.z + dz};
             s.color = lit(s.position);
-            s.radius = 0.026f * clamp01((kBox * 0.35f - fmaxf(fabsf(dx), fabsf(dz))) * 0.7f);
+            s.radius = 0.026f * falling * clamp01((kBox * 0.35f - fmaxf(fabsf(dx), fabsf(dz))) * 0.7f);
             s.light = false;
         }
 #endif
@@ -147,12 +152,13 @@ void moveSparks(V head, V forward) {
             p = {a + 0.35f * sinf(t * 1.1f + e) + t * 0.25f, height - fmodf(down, height), c + 0.35f * cosf(t * 0.9f + e)};
             s.color = snow ? V{0.9f, 0.94f, 1} * (0.35f + 0.65f * day) : (i & 1 ? V{0.95f, 0.55f, 0.12f} : V{0.85f, 0.3f, 0.1f}) * day;
 #ifdef EMBER
-            float glow = clamp01(0.12f + 0.6f * fire.power * fire.direct); // in the light of the fire, not black in front of it
+            float glow = clamp01(0.12f + 0.88f * (1 - l.night) + 0.6f * fire.power * fire.direct); // in the light of the fire, not black in front of it
             if (snow) s.color = lit({head.x + around(p.x - head.x), p.y, head.z + around(p.z - head.z)});
             if (!snow) s.color = (i & 1 ? V{0.95f, 0.5f, 0.12f} : V{0.8f, 0.3f, 0.1f}) * glow;
 #endif
             s.radius = snow ? 0.018f : 0.035f;
 #ifdef EMBER
+            if (snow) s.radius *= falling;
             if (!snow) s.radius *= clamp01(glow * 6 - 0.9f); // unlit leaves would be black dots
 #endif
             s.light = false;
@@ -235,7 +241,7 @@ void drawSparks(int eye, const Camera& c, uint32_t* fb) {
         for (int i = -1; i <= 1; i++) dot2d(fb, x + sinf(forest.time * 3 + i * 2) * r * 0.4f, y + i * r, r, s.color * 0.35f, true);
     }
 #ifdef EMBER
-    if (forest.season.snow > 0)
+    if (forest.season.snow > 0.85f)
         for (const Spark& s : flakes) {
             V v = s.position - c.eye;
             if (s.radius <= 0 || !project(v, x, y, ahead)) continue;

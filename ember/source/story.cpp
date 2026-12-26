@@ -10,7 +10,7 @@
 const char* const kStepNames[kStepCount] = {"asleep", "ashes", "dark", "seen", "calls", "waits", "rises", "leads", "asks", "dives", "burns", "sits", "end", "stays",
     "carries", "reads", "figure", "follows", "stones", "hours", "digs", "found", "returns", "feeds", "snows", "end2", "winter",
     "prints", "grove", "turns", "blocked", "yields", "melts", "brings", "warms", "glows", "end3", "thaw",
-    "refuses", "listens", "finds", "holds", "knows", "homeward", "stands", "comes", "whole", "end4", "dawn"};
+    "refuses", "listens", "finds", "holds", "knows", "homeward", "stands", "comes", "whole", "end4", "dawn", "breaks", "morning", "gone", "keeps", "end5"};
 Story story;
 
 namespace {
@@ -36,6 +36,8 @@ V hides[3];          // where the Wisp is heard in the dark
 float flash;         // of its light, each time it rings
 V away;              // from the fire, along the ground
 bool turned;         // the page
+int ending;          // 1 left, 2 stayed
+float setsOut;       // the way out: 1 or -1 along the river
 
 float near(float v) { return v - kTile * floorf(v * (1 / kTile) + 0.5f); }
 float smooth(float v) { v = clamp01(v); return v * v * (3 - 2 * v); }
@@ -204,6 +206,37 @@ V hidingPlace(float x, float side) {
         }
     return found;
 }
+Season between(const Season& a, const Season& b, float f) {
+    if (f <= 0) return a;
+    if (f >= 1) return b;
+    Season s = a;
+    V Season::*colors[] = {&Season::pineDark, &Season::pineLight, &Season::leafA, &Season::leafB, &Season::moss, &Season::earth, &Season::litter};
+    for (auto c : colors) s.*c = mix(a.*c, b.*c, f);
+    s.litterAmount = a.litterAmount + (b.litterAmount - a.litterAmount) * f;
+    s.snow = a.snow + (b.snow - a.snow) * f;
+    return s;
+}
+// Where the first sun reaches the player, and the ground for the shadow is free.
+V sunnyPlace(const Player& p) {
+    V sun = normalize({0.80f, 0, -0.42f}), best = {p.x, 0, p.z};
+    float most = -9;
+    for (int k = 0; k < 96; k++) {
+        float turn = (k % 24) * 0.2618f, out = 2.5f + 0.7f * (k / 24);
+        V at = home + V{cosf(turn), 0, sinf(turn)} * out;
+        if (riverDistance(at.x, at.z) < 0.8f) continue;
+        float open = 1.3f;
+        for (int i = 0; i < forest.count; i++) {
+            const Thing& o = forest.things[i];
+            float x = near(o.x - at.x), z = near(o.z - at.z), along = x * sun.x + z * sun.z, side = fabsf(x * sun.z - z * sun.x);
+            if (along < 0 && along > -5.5f && o.height > 0.3f) open = fminf(open, side - o.solid); // on the shadow
+            if (along >= 0 && along < 25 && o.height > along * 0.46f) open = fminf(open, side - o.reach * 0.8f); // in the sun
+        }
+        open -= 0.06f * flatDistance(p, at);
+        if (open > most) { most = open; best = at; }
+    }
+    return best;
+}
+float evening(float clock) { return smooth((clock - 6) / 0.6f); }
 void beginDark() {
     coal.light = 0; notes[1] = Note();
     shade = Shade();
@@ -241,7 +274,8 @@ void storyBegin(Player& p, int part) {
     if (part == 2) beginWinter();
     if (part >= 3) { winter.thawed = true; beginDark(); moon.light = 0.32f; }
     if (part >= 4) { shade.there = true; shade.at = {p.x, 0, p.z}; }
-    go(part >= 4 ? kDawn : part == 3 ? kThaw : part == 2 ? kWinter : burning ? kStays : kAsleep);
+    if (part >= 5) { V spot = sunnyPlace(p); p.x = beforeX = spot.x; p.z = spot.z; walk(p.x, p.z); forest.season = kSeasons[1]; moon.clock = 4; moon.light = 0.75f; fire.level = 0.12f; soundMusic = 0; forest.exact = 9; clearPrints(); }
+    go(part >= 5 ? kMorning : part == 4 ? kDawn : part == 3 ? kThaw : part == 2 ? kWinter : burning ? kStays : kAsleep);
     if (burning) { wisp.real = wisp.mirrored = 0.6f; story.free = true; story.eye = kStanding; p.pitch = 0.05f; }
 }
 
@@ -249,12 +283,12 @@ void storyUpdate(float dt, float time, Player& p, bool act) {
     Story& s = story;
     s.since += dt; told += dt; s.textAge += dt; s.textLeft -= dt;
     if (s.textLeft < 0) s.text = nullptr;
-    s.prompt = nullptr;
+    s.prompt = nullptr; s.moved = 0;
     walked += near(p.x - beforeX);
     beforeX = p.x;
     float t = s.since, toFire = flatDistance(p, home), toWisp = flatDistance(p, wisp.at);
     // Once it is awake, the picture and the head go back to normal in every step.
-    if (s.step != kAsleep && s.step != kSits && s.step != kEnd && s.step != kFeeds && s.step != kSnows && s.step != kEnd2 && s.step != kGlows && s.step != kEnd3 && s.step != kWhole && s.step != kEnd4) {
+    if (s.step != kAsleep && s.step != kSits && s.step != kEnd && s.step != kFeeds && s.step != kSnows && s.step != kEnd2 && s.step != kGlows && s.step != kEnd3 && s.step != kWhole && s.step != kEnd4 && s.step < kGone) {
         s.fade = fminf(1, s.fade + dt * 0.5f);
         s.eye += (kStanding - s.eye) * fminf(1, dt * 1.5f);
     }
@@ -266,7 +300,7 @@ void storyUpdate(float dt, float time, Player& p, bool act) {
     V hover = {0.25f * sinf(time * 1.7f), 0.12f * sinf(time * 2.3f), 0.25f * cosf(time * 1.3f)};
 
     float toStones = flatDistance(p, stones.end), toIce = flatDistance(p, winter.ice);
-    if (forest.season.snow > 0 && s.free && toFire > 0.8f) leavePrints(0, {p.x, 0, p.z});
+    if (forest.season.snow > 0.6f && s.free && toFire > 0.8f) leavePrints(0, {p.x, 0, p.z});
     auto lights = [&](float hand, float sky, float exact) { // slowly to these
         torch.level += (hand - torch.level) * fminf(1, dt * 1.5f);
         if (hand == 0 && torch.level < 0.02f) torch.level = 0;
@@ -1009,14 +1043,137 @@ void storyUpdate(float dt, float time, Player& p, bool act) {
         speed = 2;
         target = home + V{0.5f * sinf(time * 0.5f), 3.5f, 0.5f * cosf(time * 0.5f)};
         glow(1.9f); wisp.real = wisp.mirrored = 0.8f;
-        fire.level = 0.6f;
         shade.there = true;
         shade.at = {p.x, 0, p.z};
         shade.turn = p.yaw;
+        fire.level = 0.6f;
+        sayAt(0, 2, "The night is still here.\nIt is waiting for you.");
+        if (t > 4 && offer(3.6f, home, "A  Wait for the morning")) {
+            say("This time you do not hide.\nYou let the fire burn down.");
+            soundHush = true; soundMusic = -1;
+            s.free = false;
+            flees = sunnyPlace(p); // the next steps go there
+            go(kBreaks);
+        }
+        hint(16, "The fire is getting low.\nIt is allowed to.");
+        break;
+    case kBreaks: { // the first sunrise
+        lights(0, 0.75f, 9);
+        moon.dark = 0;
+        lantern.on = torch.level > 0; lantern.at = wisp.at;
+        moon.clock = 3 + clamp01((t - 2) / 24);
+        fire.level += (0.12f - fire.level) * fminf(1, dt * 0.15f);
+        // The Wisp gets pale in the light of the day.
+        float pale = 0.8f - 0.45f * smooth((t - 10) / 12);
+        wisp.real = wisp.mirrored = pale;
+        speed = 1.5f;
+        target = V{p.x, 1.7f, p.z} + V{-sinf(p.yaw - 0.45f), 0, -cosf(p.yaw - 0.45f)} * 2.4f + hover;
+        forest.season = between(kSeasons[2], kSeasons[1], smooth((t - 15) / 16));
+        s.free = false;
+        if (t > 1.5f && t < 14) {
+            float left = flatDistance(p, flees);
+            if (left > 0.05f) {
+                float step = fminf(fminf(0.9f, 0.4f + left) * dt, left), x = p.x, z = p.z, round = toFire < 1.9f ? 1 : 0; // and not through the fire
+                V to = {near(flees.x - p.x) / left, 0, near(flees.z - p.z) / left}, out = {near(p.x - home.x) / (toFire + 0.01f), 0, near(p.z - home.z) / (toFire + 0.01f)};
+                float turnTo = out.x * to.z - out.z * to.x > 0 ? 1 : -1;
+                if (round > 0 && dot(out, to) < 0) to = V{-out.z, 0, out.x} * turnTo;
+                p.x += to.x * step; p.z += to.z * step;
+                walk(p.x, p.z);
+                s.moved = sqrtf(near(p.x - x) * near(p.x - x) + near(p.z - z) * near(p.z - z));
+            }
+        }
+        if (!s.free) lookAt(p, V{p.x, 0, p.z} + V{0.907f, 0, -0.421f} * 20 + V{0, 1.6f + 3.6f * smooth((t - 3) / 12), 0}, dt * 0.7f);
+        if (t - dt < 9 && t >= 9) { soundHush = false; soundMusic = 0; }
+        sayAt(0, 7, "Behind the river,\nthe black turns blue.");
+        sayAt(1, 17, "The sun.\nYou had forgotten its colour.");
+        sayAt(2, 24.5f, "The snow lets the forest go.");
+        if (t > 30) { turned = false; fire.level = 0.12f; forest.season = kSeasons[1]; moon.clock = 4; clearPrints(); go(kMorning); }
+        break;
+    }
+    case kMorning: { // leave or stay
+        lights(0, 0.75f, 9);
+        wisp.real = wisp.mirrored = 0.35f;
+        speed = 2.5f;
+        target = home + V{1.5f * sinf(time * 0.5f), 1.4f, 1.5f * cosf(time * 0.5f)} + hover;
+        float moved = near(p.x - home.x), gone = fabsf(moved);
+        if (line < 2 && t < 5.5f && s.fade > 0.99f && !turned) { // the first look goes to the shadow
+            V sun = forest.light.sun;
+            s.free = false;
+            lookAt(p, V{p.x, 0, p.z} - V{sun.x, 0, sun.z} * (1.1f / sun.y), dt * 1.8f);
+        } else if (!s.free) { s.free = true; turned = true; }
+        sayAt(0, 1.5f, "It is morning.\nYour shadow lies at your feet.");
+        sayAt(1, 9, "The path does not lead back\nany more. You can go.");
+        sayAt(2, 17, "Or you can sit down,\nand keep the fire.");
+        if (gone > 13 && !touched) { touched = true; line = 3; say("The Wisp stays with the fire.\nIt rings once."); soundWisp(kWispRings, 2); }
+        if (gone < 8) touched = false;
+        if (gone > 24) { setsOut = moved > 0 ? 1 : -1; s.free = false; go(kGone); break; }
+        if (t > 3 && offer(3.2f, home, "A  Sit down and keep the fire")) { s.free = false; go(kKeeps); }
+        break;
+    }
+    case kGone: { // by itself along the path, into the light
+        lights(0, 0.75f, 9);
+        wisp.real = wisp.mirrored = 0;
+        V ahead = onPath(p.x + setsOut * 3, 0);
+        lookAt(p, onPath(p.x + setsOut * 9, 1.5f), dt * 1.2f);
+        float x = near(ahead.x - p.x), z = near(ahead.z - p.z), step = 1.5f * smooth(t / 1.5f) * dt / sqrtf(x * x + z * z + 1e-6f);
+        p.x += x * step; p.z += z * step;
+        walk(p.x, p.z);
+        s.moved = 1.5f * smooth(t / 1.5f) * dt;
+        sayAt(0, 1, "You do not look back.");
+        sayAt(1, 6, "Your shadow comes with you.");
+        moon.glare = smooth((t - 3) / 8);
+        if (t > 11.5f) { ending = 1; s.finished = 5; go(kEnd5); }
+        break;
+    }
+    case kKeeps: { // a whole day, and the night again
+        lights(0, 0.9f, 9);
+        float day = clamp01((t - 4) / 32), soon = fminf(1, dt * 1.2f);
+        moon.clock = 4 + 3 * (0.65f * day + 0.35f * smooth(day));
+        moon.hour = 0.25f;
+        s.eye += (0.95f - s.eye) * soon;
+        shade.tall += (0.62f - shade.tall) * soon;
+        if (fabsf(shade.tall - 0.62f) < 0.003f) shade.tall = 0.62f;
+        // Back to where the whole fire can be seen.
+        if (toFire < 3.4f && t < 6) {
+            V out = V{near(p.x - home.x), 0, near(p.z - home.z)} * (1 / (toFire + 0.01f));
+            float step = fminf(0.8f * dt, 3.4f - toFire);
+            p.x += out.x * step; p.z += out.z * step;
+            walk(p.x, p.z);
+        }
+        lookAt(p, home + V{0.5f * sinf(t * 0.12f), 1.05f + 0.5f * smooth((t - 8) / 8) * (1 - evening(moon.clock)), 0.5f * cosf(t * 0.12f)}, dt * 0.8f);
+        forest.season = between(kSeasons[1], kSeasons[0], smooth((moon.clock - 4.7f) / 1.3f));
+        float late = evening(moon.clock);
+        fire.level = 0.12f + 0.88f * late;
+        if (late > 0 && !turned) { turned = true; soundWisp(kFireCatches, 0.8f); }
+        wisp.real = wisp.mirrored = 0.35f + 0.25f * late;
+        speed = 2;
+        target = home + V{1.7f * sinf(time * 0.5f), 1.5f, 1.7f * cosf(time * 0.5f)} + hover;
+        sayAt(0, 1.5f, "You sit down.\nYour shadow sits down with you.");
+        sayAt(1, 11, "The day walks over the forest.");
+        sayAt(2, 21, "The leaves turn. The light goes.");
+        sayAt(3, 31, "The night comes back.\nNow it always has a morning.");
+        sayAt(4, 39, "And if somebody wakes up here,\nthe fire will be burning.");
+        s.fade = fminf(s.fade + dt * 0.5f, 1 - smooth((t - 45) / 4));
+        if (t > 49.5f) { ending = 2; s.finished = 5; go(kEnd5); }
+        break;
+    }
+    case kEnd5: // the light goes out, and the name glows once more
+        s.free = false;
+        if (ending == 1) { s.fade = 1 - smooth(t / 3.5f); if (t > 3.6f) moon.glare = 0; } else s.fade = 0;
+        s.title = smooth((t - 3.5f) / 3);
+        sayAt(0, 2, ending == 1 ? "You left with the morning." : "You kept the fire.");
+        sayAt(1, 9, "The end");
+        sayAt(2, 15, "Every light and every shadow\nin this forest was traced,\nray by ray.");
+        if (t > 9) { s.prompt = "A  Back to the morning"; if (act) { storyBegin(p, 5); return; } }
         break;
     default: break;
     }
-    s.sparks = s.step == kFigure || s.step == kHours || s.step == kDigs ? 0.1f : forest.season.snow > 0 ? 0.0f : 1;
+    if (s.step >= kBreaks) { // the shadow stays now
+        shade.there = true;
+        shade.at = {p.x, 0, p.z};
+        shade.turn = p.yaw;
+    }
+    s.sparks = s.step == kFigure || s.step == kHours || s.step == kDigs ? 0.1f : forest.season.snow > 0 || (s.step >= kBreaks && s.step < kKeeps) ? 0.0f : 1;
 
     if (s.step != kRises) fly(dt);
     if (s.step == kCalls || s.step == kWaits || s.step == kSeen) wisp.at.z = riverCenter(wisp.at.x) + 0.3f * sinf(time * 0.9f);
@@ -1069,6 +1226,12 @@ V storyGoal(const Player& p) {
 #endif
         to = {home.x, 0, home.z}; break;
     case kStands: return flatDistance(p, home) > 3.6f ? home : V{p.x, 0, p.z};
+    case kMorning:
+#if defined(AUTOTEST) && (AUTOTEST == 11) // leaves
+        return onPath(p.x - 4, 0);
+#else
+        return home;
+#endif
     case kWhole: { // around the fire
         float x = near(p.x - home.x), z = near(p.z - home.z), inv = 3.6f / (sqrtf(x * x + z * z) + 0.01f);
         return home + V{(x * 0.9f + z * 0.44f) * inv, 0, (z * 0.9f - x * 0.44f) * inv};

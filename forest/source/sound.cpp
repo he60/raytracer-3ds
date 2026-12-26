@@ -593,9 +593,12 @@ struct Music {
         clock = 0;
         step();
     }
+#ifdef EMBER
+    bool hushed = false;
+#endif
     void step() {
 #ifdef EMBER
-        if (soundHush && at % 8 == 0) { at = 0; while (piece->form[part] != 'e') part++; }
+        if (soundHush && at % 8 == 0) { at = 0; while (piece->form[part] != 'e') part++; hushed = true; }
 #endif
         char kind = piece->form[part];
         bool blown = kind < 'a';
@@ -609,6 +612,10 @@ struct Music {
             for (Breath& f : flutes) f.target = 0;
             piece = nullptr;
             wait = 14 + 10 * random();
+#ifdef EMBER
+            if (hushed) wait = 2;
+            hushed = false;
+#endif
             return;
         }
         bool closing = kind == 'z' && bar >= 6, last = piece->form[part + 1] == 'e';
@@ -750,10 +757,15 @@ void soundStepOf(float dx, float dz) {
 }
 #endif
 
+#ifdef EMBER
+#define SNOWY 0.4f
+#else
+#define SNOWY 0
+#endif
 void soundUpdate(float x, float z, float yaw, float walked, float dt) {
     if (!ready) return;
     const Season& season = forest.season;
-    float night = forest.light.night, day = clamp01(1 - night * 2), snow = season.snow > 0 ? 1 : 0;
+    float night = forest.light.night, day = clamp01(1 - night * 2), snow = season.snow > SNOWY ? 1 : 0;
     float soon = fminf(1, dt * 5); // volumes change smoothly
     auto toward = [&](int v, float left, float right) {
         Voice& o = voices[v];

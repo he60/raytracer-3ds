@@ -370,15 +370,77 @@ int countDots(const uint32_t* fb, int* where) {
     return count;
 }
 
-// Plays a part from start to end, as a player who follows the light. 3 and 4: part 1, 5 and 6: part 2, 7 and 8: part 3, 9 and 10: part 4, each in both directions.
+// While the moon or the sun moves, the shadows in the pictures must move as evenly as in exact ones.
+void testMoving(int scene) { // the moon at the stones, the same with little traced exactly, the day at the fire
+    char path[64];
+    mkdir("sdmc:/ember", 0777); snprintf(path, sizeof path, "sdmc:/ember/t%d", AUTOTEST); mkdir(path, 0777);
+    snprintf(path, sizeof path, "sdmc:/ember/t%d/log.txt", AUTOTEST);
+    FILE* log = fopen(path, "w");
+    if (!log) return;
+    constexpr int kFrames = 64, kWarm = 48, kStep = 4, kPoints = (kWidth / kStep) * (kHeight / kStep);
+    static uint8_t right[kFrames][kPoints], got[2][kPoints];
+    auto shrink = [&](uint8_t* to) { for (int x = 0; x < kWidth / kStep; x++) for (int y = 0; y < kHeight / kStep; y++) to[x * (kHeight / kStep) + y] = (uint8_t)(image[0][x * kStep * kHeight + y * kStep] >> 16); };
+    auto apart = [&](const uint8_t* a, const uint8_t* b) { long sum = 0; for (int k = 0; k < kPoints; k++) sum += abs(a[k] - b[k]); return (float)sum / kPoints; };
+    frame.buffers[0] = image[0]; frame.buffers[1] = image[1];
+    frame.settings = {2, 2, false};
+    fire.level = 0; wisp = Wisp(); torch.level = 0; forest.fireflies = 0;
+    V at = scene < 2 ? stones.end + V{-4.4f, 0, -2.2f} : firePlace() + V{-3.2f, 0, -1};
+    V look = scene < 2 ? stones.end + V{0, 0, -1.8f} : firePlace();
+    float yaw = toward(at.x, at.z, look), exact = scene == 0 ? 15 : scene == 1 ? 1.5f : 9;
+    V eye = {at.x, scene < 2 ? 1.6f : 0.95f, at.z};
+    forest.season = kSeasons[scene < 2 ? 0 : 1];
+    auto set = [&](int i) {
+        if (scene < 2) { moon.clock = 3; moon.light = 2.4f; moon.hour = 0.2f + i * 0.085f * 0.045f; } else moon.clock = 4.6f + i * 0.1f * 0.05f;
+        moveMoon(); moveForest(5); moveFire(5, eye); moveTorch(5, eye, yaw);
+    };
+    float even = 0;
+    for (int i = 0; i < kFrames; i++) {
+        set(i); traceAllShafts(); forest.exact = 40;
+        draw(eye, yaw, 0.1f, 0);
+        shrink(right[i]);
+        if (i > 12) even += apart(right[i], right[i - 1]) / (kFrames - 13);
+    }
+    fprintf(log, "exact pictures change by %.2f each time\n", even);
+    forest.exact = exact;
+    const int modes[] = {0, 1, 3, 5, 7};
+    float worstOld = 0;
+    for (int mode : modes) {
+        forest.smooth = mode;
+        set(-kWarm); traceAllShafts();
+        float ms = 0, wrong = 0, change = 0, most = 0;
+        for (int i = -kWarm; i < kFrames; i++) {
+            set(i);
+            planShafts(scene < 2 ? 10 : 6);
+            float now = draw(eye, yaw, 0.1f, 0);
+            if (i < 12) continue;
+            shrink(got[i & 1]);
+            wrong += apart(got[i & 1], right[i]);
+            ms += now;
+            if (i == 12) continue;
+            float step = apart(got[0], got[1]);
+            change += step; most = fmaxf(most, step);
+            if (i == 40) { snprintf(path, sizeof path, "sdmc:/ember/t%d/story%d.bmp", AUTOTEST, mode); saveBmp(path, image[0]); }
+        }
+        const int n = kFrames - 12;
+        fprintf(log, "%s%s%s: %.1f ms, difference %.2f, change %.2f on average, %.2f at worst\n", mode & 1 ? "slides" : "still", mode & 2 ? " fades" : "", mode & 4 ? " ahead" : "",
+                ms / n, wrong / n, change / (n - 1), most);
+        if (!mode) worstOld = most;
+        if (mode == 7) fprintf(log, "%s: the shadows move evenly\n", most < 2.5f * change / (n - 1) && most <= worstOld ? "ok" : "FAIL");
+        fflush(log);
+    }
+    fprintf(log, "%s: every list was long enough (%d dropped)\ndone\n", forest.dropped ? "FAIL" : "ok", forest.dropped);
+    fclose(log);
+}
+
+// Plays a part from start to end, as a player who follows the light. 3 and 4: part 1, 5 and 6: part 2, 7 and 8: part 3, 9 and 10: part 4, each in both directions. 11 and 12: part 5, both endings. 13: everything in one go.
 void testStory() {
     mkdir("sdmc:/ember", 0777);
     const std::string folder = "sdmc:/ember/t" + std::to_string(AUTOTEST) + "/"; // several tests can run at the same time
     mkdir(folder.c_str(), 0777);
     FILE* log = fopen((folder + "log.txt").c_str(), "w");
     if (!log) return;
-    constexpr int kPart = AUTOTEST >= 9 ? 4 : AUTOTEST >= 7 ? 3 : AUTOTEST >= 5 ? 2 : 1;
-    constexpr Step kLast = kPart == 1 ? kStays : kPart == 2 ? kWinter : kPart == 3 ? kThaw : kDawn;
+    constexpr int kPart = AUTOTEST >= 11 ? 5 : AUTOTEST >= 9 ? 4 : AUTOTEST >= 7 ? 3 : AUTOTEST >= 5 ? 2 : 1;
+    constexpr Step kLast = kPart == 1 ? kStays : kPart == 2 ? kWinter : kPart == 3 ? kThaw : kPart == 4 ? kDawn : kMorning;
     frame.buffers[0] = image[0]; frame.buffers[1] = image[1];
     frame.settings = {2, 2, false};
     soundInit();
@@ -394,7 +456,7 @@ void testStory() {
     words.init(320, 96); action.init(320, 40); makeTitle();
     fprintf(log, "%s: letters\n", title.canvas.cover[0] || memchr(title.canvas.cover, 255, kWidth * 80) ? "ok" : "FAIL");
     Player p;
-    storyBegin(p, kPart - 1);
+    storyBegin(p, AUTOTEST == 13 ? 0 : kPart - 1);
     if (AUTOTEST == 6) { p.x += 5; walk(p.x, p.z); } // it looks to the fire from the other side
     int ended = 0, ownShots = 0, ownSeen = 0;
     const float dt = 1 / 25.0f;
@@ -402,7 +464,7 @@ void testStory() {
     int shots = 0, pictures = 0, last = -1, waited = 0;
     float around = 0, side = 1;
     const char* text = nullptr;
-    for (int i = 0; i < 25 * 300 && story.step != kLast; i++, time += dt) {
+    for (int i = 0; i < 25 * (AUTOTEST == 13 ? 900 : 300) && (story.step != kLast || (kPart == 5 && ended != 5)); i++, time += dt) {
         bool act = story.prompt && ++waited > (AUTOTEST == 4 ? 220 : 40); // a player needs a moment
         if (act) { fprintf(log, "  [%s]\n", story.prompt); waited = 0; }
         if (story.step == kHours) story.turn = time - stepBegan < 9 ? 0 : moon.hour < 0.3f || (time - stepBegan > 16 && moon.hour < kMoonAim - 0.02f) ? 1 : 0;
@@ -410,6 +472,7 @@ void testStory() {
         if (story.step == kTurns) story.turn = time - stepBegan < 6 ? 0 : moon.hour < 0.2f || (time - stepBegan > 11 && moon.hour < kIceAim - 0.02f) ? 1 : 0;
         if (AUTOTEST == 8 && story.step == kTurns && time - stepBegan < 7) story.turn = -story.turn;
         live(dt, time, p, act && story.step != kHours && story.step != kTurns, walked);
+        walked += story.moved;
         if (story.finished) ended = story.finished;
         soundMix(mix, 1280, 32000);
         for (int16_t v : mix) { loudest = abs(v) > loudest ? abs(v) : loudest; peak = abs(v) > peak ? abs(v) : peak; power += (double)v * v; }
@@ -430,7 +493,7 @@ void testStory() {
             V to = storyGoal(p);
             float dx = to.x - p.x, dz = to.z - p.z;
             dx -= kTile * floorf(dx / kTile + 0.5f); dz -= kTile * floorf(dz / kTile + 0.5f);
-            float away = sqrtf(dx * dx + dz * dz), stop = story.step == kWaits ? 0.3f : story.step == kLeads ? 1.5f : story.step == kReturns || (story.step >= kAsks && story.step <= kStays) || story.step == kAshes ? 2.2f : 0.5f;
+            float away = sqrtf(dx * dx + dz * dz), stop = story.step == kWaits ? 0.3f : story.step == kLeads ? 1.5f : story.step == kReturns || (story.step >= kAsks && story.step <= kStays) || story.step == kAshes || story.step == kDawn || (story.step == kMorning && AUTOTEST >= 12) ? 2.2f : 0.5f;
             if (story.step == kDigs) stop = 1.4f;
             if (story.step == kPrintsGo) stop = 3;
             if (story.step == kBrings) stop = 2.2f;
@@ -450,7 +513,7 @@ void testStory() {
             lx -= kTile * floorf(lx / kTile + 0.5f); lz -= kTile * floorf(lz / kTile + 0.5f);
             float turn = atan2f(-lx, -lz) - p.yaw;
             p.yaw += (turn - 6.2831853f * floorf(turn / 6.2831853f + 0.5f)) * 0.1f;
-            p.pitch += ((story.step >= kSeen && story.step <= kRises ? 0.22f : story.step == kHours || story.step == kDigs || story.step == kPrintsGo || story.step == kBrings || story.step == kWhole ? 0.4f : story.step >= kTurns && story.step <= kMelts ? 0.2f : story.step == kFigure ? 0.16f : 0.08f) - p.pitch) * 0.1f;
+            p.pitch += ((story.step >= kSeen && story.step <= kRises ? 0.22f : story.step == kHours || story.step == kDigs || story.step == kPrintsGo || story.step == kBrings || story.step == kWhole || story.step == kMorning ? 0.4f : story.step >= kTurns && story.step <= kMelts ? 0.2f : story.step == kFigure ? 0.16f : 0.08f) - p.pitch) * 0.1f;
             if (away > stop) { 
                 float step = 2.2f * dt / away, wx = dx * step, wz = dz * step, fromX = p.x, fromZ = p.z;
                 if (around > 0) { around -= dt; float swap = wx; wx = -wz * side; wz = swap * side; } // past something in the way
@@ -486,14 +549,15 @@ void testStory() {
             fflush(log);
         }
         float in = time - stepBegan;
-        static const float moments[] = {0.8f, 3, 4.6f, 7, 9, 11.5f, 12.5f, 14, 16, 18, 20, 22, 26};
+        static const float moments[] = {0.8f, 3, 4.6f, 7, 9, 11.5f, 12.5f, 14, 16, 18, 20, 22, 26, 29, 33, 37, 41, 44};
         bool shot = false;
         for (float m : moments) shot |= in >= m && in - dt < m;
         if (i % 500 == 0 && in > 30) fprintf(log, "  stuck? player %.1f %.1f, wisp %.1f %.1f, fire %.1f %.1f, path %.1f\n", p.x, p.z, wisp.at.x, wisp.at.z, firePlace().x, firePlace().z, riverCenter(p.x) + kPathOffset);
         if (!shot && i % 25) continue;
         moveSparks({p.x, story.eye, p.z}, {0, 0, -1}); // the trail needs more than one moment
         float ms = draw({p.x, story.eye, p.z}, p.yaw, p.pitch, 0);
-        if (shot && shade.there) { // how much of the picture the Shadow darkens
+        if (story.title > 0) drawTitle(image[0], story.title * story.title, time);
+        if (shot && shade.there && story.step != kEnd5) { // how much of the picture the Shadow darkens
             static uint32_t with[kWidth * kHeight];
             memcpy(with, image[0], sizeof with);
             shade.there = false; moveForest(time); moveTorch(time, {p.x, story.eye, p.z}, p.yaw);
@@ -521,7 +585,7 @@ void testStory() {
     }
     if (tape) fclose(tape);
     fprintf(log, "%s: sound, loudest %d%%\n", loudest < 32767 ? "ok" : "FAIL", loudest * 100 / 32767);
-    if (kPart == 4) fprintf(log, "%s: the player's own shadow in %d of %d pictures\n", ownShots > 5 && ownSeen * 4 >= ownShots * 3 ? "ok" : "FAIL", ownSeen, ownShots);
+    if (kPart == 4 || AUTOTEST == 13) fprintf(log, "%s: the player's own shadow in %d of %d pictures\n", ownShots > 5 && ownSeen * 4 >= ownShots * 3 ? "ok" : "FAIL", ownSeen, ownShots);
     fprintf(log, "%s: played to the end in %.0f s, %.0f m walked, %d pictures\n", story.step == kLast && ended == kPart ? "ok" : "FAIL", time, walked, shots);
     if (AUTOTEST != 3) { fprintf(log, "%s: every list was long enough (%d dropped)\ndone\n", forest.dropped ? "FAIL" : "ok", forest.dropped); fclose(log); return; }
     storyBegin(p, 0);
@@ -637,6 +701,7 @@ void play(bool isNew) {
             }
             story.turn = (held & KEY_R ? 1 : 0) - (held & KEY_L ? 1 : 0);
             live(dt, time, p, down & KEY_A, steps);
+            steps += story.moved;
             text = story.text;
             prompt = story.prompt;
             if (story.finished > part) savePart(part = story.finished);
@@ -656,6 +721,7 @@ void play(bool isNew) {
         frame.buffers[1] = screen.views[screen.drawing][1];
         float ms = draw(head, p.yaw, p.pitch, depth);
         if (onTitle) for (int e = 0; e < (depth > 0.01f ? 2 : 1); e++) drawTitle(frame.buffers[e], titleLight * titleLight, time);
+        if (!onTitle && story.title > 0) for (int e = 0; e < (depth > 0.01f ? 2 : 1); e++) drawTitle(frame.buffers[e], story.title * story.title, time);
         screen.show(depth > 0.01f);
         if (choice < 0) { // keep between about 14 and 40 frames per second
             slow = ms > 72 ? slow + 1 : 0;
@@ -693,7 +759,7 @@ int main() {
     traceAllShafts();
 #ifdef AUTOTEST
     textInit();
-    if (AUTOTEST >= 3) testStory(); else autotest();
+    if (AUTOTEST >= 14) testMoving(AUTOTEST - 14); else if (AUTOTEST >= 3) testStory(); else autotest();
 #else
     textInit();
     if (screen.init()) play(isNew);

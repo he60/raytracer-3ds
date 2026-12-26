@@ -334,7 +334,72 @@ void moveForest(float time) {
     }
 }
 
+#ifdef EMBER
+static void slideShafts(int which) {
+    Forest::Slide& f = forest.slides[which];
+    V now = forest.light.sun, then = f.sun, moved = now - then;
+    if (dot(moved, moved) == 0 || !(forest.smooth & 1)) { f.slipX = f.slipZ = 0; return; }
+    constexpr float scale = kShaft / kTile / 16;
+    f.slipX = (now.x / now.y - then.x / then.y) * scale; f.slipZ = (now.z / now.y - then.z / then.y) * scale;
+    const uint8_t* map = forest.shafts[which];
+    static uint8_t moving[kShaft * kShaft];
+    memset(moving, 0, sizeof moving);
+    int stepX[256], stepZ[256];
+    for (int h = 0; h < 256; h++) { stepX[h] = (int)floorf(0.5f - f.slipX * h); stepZ[h] = (int)floorf(0.5f - f.slipZ * h); }
+    for (int z = 0; z < kShaft; z++)
+        for (int x = 0; x < kShaft; x++) {
+            int h = map[z * kShaft + x];
+            if (!h) continue;
+            uint8_t& to = moving[((z + stepZ[h]) & (kShaft - 1)) * kShaft + ((x + stepX[h]) & (kShaft - 1))];
+            if (h > to) to = (uint8_t)h;
+        }
+    // Next to a shadow its height is needed too, for its edge.
+    for (int pass = 0; pass < 2; pass++) {
+        const uint8_t* from = pass ? f.lift : moving;
+        static uint8_t wider[kShaft * kShaft];
+        uint8_t* out = pass ? wider : f.lift;
+        for (int z = 0; z < kShaft; z++) {
+            const uint8_t *row = from + z * kShaft, *up = from + ((z - 1) & (kShaft - 1)) * kShaft, *down = from + ((z + 1) & (kShaft - 1)) * kShaft;
+            for (int x = 0; x < kShaft; x++) {
+                int h = row[x];
+                if (!h) {
+                    int a = row[(x - 1) & (kShaft - 1)], b = row[(x + 1) & (kShaft - 1)], c = up[x], d = down[x];
+                    if (b > a) a = b;
+                    if (d > c) c = d;
+                    h = a > c ? a : c;
+                }
+                out[z * kShaft + x] = (uint8_t)h;
+            }
+        }
+        if (pass) memcpy(f.lift, wider, sizeof wider);
+    }
+}
+#endif
+
 void planShafts(int rows) {
+#ifdef EMBER
+    Forest& f = forest;
+    V sun = f.light.sun, speed = sun - f.lastSun;
+    f.lastSun = sun;
+    f.arrived = fminf(f.arrived + (float)rows / kShaft, 1);
+    if (f.shaftNext >= kShaft) { // the last row was traced during the previous frame
+        f.shaftShown = (f.shaftShown + 1) % 3;
+        f.shaftNext = 0;
+        f.arrived = f.smooth & 2 ? 0 : 1;
+    }
+    if (f.shaftNext == 0) {
+        V moved = sun - f.slides[f.shaftShown].sun;
+        if (dot(moved, moved) == 0) rows = 0; // nothing to do until the sun moves
+        if (rows) {
+            float fast = dot(speed, speed);
+            if (fast > 0 && fast < 0.03f * 0.03f && f.smooth & 4) sun = normalize(sun + speed * (1.5f * kShaft / rows));
+            f.slides[(f.shaftShown + 1) % 3].sun = sun;
+            fillGrid(f.mapGrid, sun.x / sun.y, sun.z / sun.y);
+        }
+    }
+    slideShafts(f.shaftShown);
+    if (f.arrived < 1) slideShafts((f.shaftShown + 2) % 3);
+#else
     if (forest.shaftNext >= kShaft) { // the last row was traced during the previous frame
         forest.shaftShown ^= 1;
         forest.shaftNext = 0;
@@ -344,6 +409,7 @@ void planShafts(int rows) {
         if (dot(moved, moved) == 0) rows = 0; // nothing to do until the sun moves
         forest.shaftSun = forest.light.sun;
     }
+#endif
     forest.shaftLimit = forest.shaftNext + rows < kShaft ? forest.shaftNext + rows : kShaft;
 }
 
@@ -351,16 +417,32 @@ void traceShafts() {
     if (__atomic_load_n(&forest.shaftNext, __ATOMIC_RELAXED) >= forest.shaftLimit) return;
     int row = __atomic_fetch_add(&forest.shaftNext, 1, __ATOMIC_RELAXED);
     if (row >= forest.shaftLimit) { __atomic_fetch_sub(&forest.shaftNext, 1, __ATOMIC_RELAXED); return; }
+#ifdef EMBER
+    uint8_t* line = forest.shafts[(forest.shaftShown + 1) % 3] + row * kShaft;
+#else
     uint8_t* line = forest.shafts[forest.shaftShown ^ 1] + row * kShaft;
+#endif
     for (int x = 0; x < kShaft; x++) line[x] = (uint8_t)fminf(shadowTop(x * (kTile / kShaft), row * (kTile / kShaft)) * 16, 255);
 }
 
 void traceAllShafts() {
+#ifdef EMBER
+    V sun = forest.lastSun = forest.light.sun;
+    Forest::Slide& slide = forest.slides[(forest.shaftShown + 1) % 3];
+    slide.sun = sun;
+    slide.slipX = slide.slipZ = 0;
+    forest.arrived = 1;
+    fillGrid(forest.mapGrid, sun.x / sun.y, sun.z / sun.y);
+#endif
     forest.shaftNext = 0;
     forest.shaftLimit = kShaft;
     while (forest.shaftNext < kShaft) traceShafts();
     forest.shaftSun = forest.light.sun;
+#ifdef EMBER
+    forest.shaftShown = (forest.shaftShown + 1) % 3;
+#else
     forest.shaftShown ^= 1;
+#endif
     forest.shaftNext = forest.shaftLimit = 0;
 }
 

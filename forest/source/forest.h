@@ -62,10 +62,27 @@ struct Forest {
     Grid towardSun;       // things whose shadow touches the ground of each cell
     V gridSun = {0, 0, 0};
     int dropped = 0;      // entries that did not fit in the grids
+#ifdef EMBER
+    uint8_t shafts[3][kShaft * kShaft]; // the one shown, the one before it, and the one being traced
+#else
     uint8_t shafts[2][kShaft * kShaft]; // up to which height the sun is blocked, along its direction
+#endif
     int shaftShown = 0;
     int shaftNext = 0, shaftLimit = 0;  // rows being traced for the map that is not shown
     V shaftSun = {0, 0, 0};
+#ifdef EMBER
+    // Each map is traced for one moment, a little ahead. While the sun moves its shadows slide along: each by the
+    // height of what casts it, which "lift" holds for the ground of now. A new map fades in over the one before.
+    struct Slide { V sun = {0, 1, 0}; float slipX = 0, slipZ = 0; uint8_t lift[kShaft * kShaft]; } slides[3];
+    Grid mapGrid;       // the things on the way to the sun of the map being traced
+    V lastSun = {0, 0, 0};
+    float arrived = 1;  // how much of the shown map is there
+#ifdef AUTOTEST
+    int smooth = 7;     // 1 slides, 2 fades, 4 looks ahead
+#else
+    static constexpr int smooth = 7;
+#endif
+#endif
     float saturation = 1.3f;            // 1 = natural colors
 #ifdef EMBER
     float fade = 1;                     // brightness of the whole picture

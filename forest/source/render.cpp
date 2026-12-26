@@ -38,6 +38,11 @@ constexpr int kNodeWidth = 8, kNodeHeight = 16;   // pixels between two such ray
 #else
 constexpr float kExactShadows = 9;                // farther, the map of sunbeams is good enough
 #endif
+#ifdef EMBER
+#define MELTS(now, before) now // in Ember the snow can melt: season.snow between 0 and 1
+#else
+#define MELTS(now, before) before
+#endif
 constexpr float kSliceScale = 0.55f;   // slice k ends at k * k * kSliceScale meters
 
 const struct { int first, min; } kSteps[kQualityCount] = {{8, 4}, {8, 2}, {4, 2}, {4, 1}, {1, 1}};
@@ -124,7 +129,9 @@ void meet(const Thing& o, V p, V d, Hit& hit, bool fine, float from, float to, u
         }
     }
     float length2 = o.blobCount ? dot(d, d) : 1; // straightening changed it a little
+#ifndef EMBER
     bool frost = forest.season.snow > 0 && o.kind == Kind::Birch; // only twigs are left
+#endif
     for (int i = 0; i < o.blobCount; i++) {
         const Blob& ball = o.blobs[i];
         if (!(parts >> (o.coneCount + i) & 1) || ball.center.y - ball.radius > to || ball.center.y + ball.radius < from) continue;
@@ -142,7 +149,7 @@ void meet(const Thing& o, V p, V d, Hit& hit, bool fine, float from, float to, u
                 float size = !fine ? 15 : o.kind == Kind::Birch ? 30 : 20;
                 float leaf = noise((n.x + n.y * 0.6f) * size + i * 37, (n.z - n.y * 0.7f) * size) * 2.2f - 0.6f;
                 float edge = fabsf(dot(d, n));
-                if (leaf + edge * (frost ? 0.5f : 0.95f) < (side ? 0.5f : 0.8f)) continue;
+                if (leaf + edge * MELTS(0.95f - (o.kind == Kind::Birch ? 0.45f * forest.season.snow : 0), (frost ? 0.5f : 0.95f)) < (side ? 0.5f : 0.8f)) continue;
             }
             hit.t = t; hit.thing = &o; hit.part = o.coneCount + i; hit.back = side;
             hit.n = n; hit.local = q;
@@ -169,17 +176,23 @@ inline bool nearThing(float ox, float oy, float oz, V d, float flat2, float invF
 // way through them, which gives soft edges with a single ray. Also finds the highest obstacle.
 template <bool findTop> float throughTrees(V p, float* top) {
     const Forest& f = forest;
+#ifdef EMBER
+    V sun = findTop ? f.slides[(f.shaftShown + 1) % 3].sun : f.light.sun;
+    const Grid& towardSun = findTop ? f.mapGrid : f.towardSun;
+#else
     V sun = f.light.sun;
+    const Grid& towardSun = f.towardSun;
+#endif
     float invUp = 1 / sun.y, drop = p.y * invUp;
     float qx = p.x - sun.x * drop, qz = p.z - sun.z * drop; // where this ray would reach the ground
     float moveX = whole(qx * (1 / kTile)) * kTile, moveZ = whole(qz * (1 / kTile)) * kTile;
     qx -= moveX; qz -= moveZ;
     p.x -= moveX; p.z -= moveZ;
     int cell = ((int)(qz * (1 / kCell)) & (kGrid - 1)) * kGrid + ((int)(qx * (1 / kCell)) & (kGrid - 1));
-    const Entry* entry = f.towardSun.entries[cell];
+    const Entry* entry = towardSun.entries[cell];
     float flat2 = sun.x * sun.x + sun.z * sun.z, light = 1, density = -1;
     float perFlat2 = 1 / flat2, rise = sun.y * sqrtf(perFlat2); // height gained per meter on the ground
-    for (int left = f.towardSun.counts[cell]; left > 0; left--, entry++) {
+    for (int left = towardSun.counts[cell]; left > 0; left--, entry++) {
         const Thing& o = f.things[entry->thing];
         if (p.y >= o.height) continue;
         V l = {p.x - o.x - entry->shiftX * kTile, p.y, p.z - o.z - entry->shiftZ * kTile};
@@ -238,9 +251,24 @@ struct Air {
 };
 
 // The part of the sunbeam map around a point, 0..1.
+#ifdef EMBER
+inline float beamIn(int which, float x, float y, float z, float slideX, float slideZ) {
+    const uint8_t* map = forest.shafts[which];
+    const Forest::Slide& slide = forest.slides[which];
+#else
 inline float beamAt(const uint8_t* map, float x, float y, float z, float slideX, float slideZ) {
+#endif
     constexpr float scale = kShaft / kTile;
+#ifdef EMBER
+    float mx = (x - slideX * y) * scale + 1024, mz = (z - slideZ * y) * scale + 1024;
+    if (slide.slipX != 0 || slide.slipZ != 0) {
+        int tall = slide.lift[((int)(mz + 0.5f) & (kShaft - 1)) * kShaft + ((int)(mx + 0.5f) & (kShaft - 1))];
+        mx += slide.slipX * tall; mz += slide.slipZ * tall;
+    }
+    int ix = (int)(mx * 16), iz = (int)(mz * 16);
+#else
     int ix = (int)(((x - slideX * y) * scale + 1024) * 16), iz = (int)(((z - slideZ * y) * scale + 1024) * 16);
+#endif
     int fx = ix & 15, fz = iz & 15, h = (int)(y * 16);
     ix = ix >> 4 & (kShaft - 1); iz = iz >> 4 & (kShaft - 1);
     int jx = (ix + 1) & (kShaft - 1);
@@ -257,6 +285,14 @@ inline float beamAt(const uint8_t* map, float x, float y, float z, float slideX,
     if (b[jx] <= h) sum += fx * fz;
     return sum * (1.0f / 256);
 }
+
+#ifdef EMBER
+inline float beamAt(const uint8_t*, float x, float y, float z, float slideX, float slideZ) {
+    float lit = beamIn(forest.shaftShown, x, y, z, slideX, slideZ);
+    if (forest.arrived < 1) lit = lit * forest.arrived + (1 - forest.arrived) * beamIn((forest.shaftShown + 2) % 3, x, y, z, slideX, slideZ);
+    return lit;
+}
+#endif
 
 #ifdef EMBER
 // Twice a base-2 logarithm with 7 bits after the point, straight between powers of 2.
@@ -460,17 +496,20 @@ struct Tracer {
         float ash2 = ashAway2(p);
         if (ash2 < 0.36f) c = mix(V{0.1f, 0.095f, 0.09f} * (0.5f + detail), c, clamp01(ash2 * 9 - 2.2f));
 #endif
-        if (s.snow > 0) c = mix(c, {0.55f, 0.61f, 0.7f}, clamp01(1.15f - path * 0.35f + (detail - broad) * 0.8f));
+        if (s.snow > 0) c = mix(c, {0.55f, 0.61f, 0.7f}, clamp01(1.15f - path * 0.35f + (detail - broad) * 0.8f MELTS(- (1 - s.snow) * 1.9f, )));
         if (bank < 0.35f) c = c * (0.45f + 1.57f * fmaxf(bank, 0)); // wet
         V n = {0, 1, 0};
 #ifdef EMBER
         if (s.snow > 0) {
-            if (t < 16) c = c * (1 - 0.55f * printAt(p, n));
+            if (t < 16) {
+                c = c * (1 - 0.55f * s.snow * printAt(p, n));
+                if (s.snow < 1) n = normalize(mix({0, 1, 0}, n, s.snow));
+            }
             float x = p.x - winter.ice.x, z = p.z - winter.ice.z;
             if (winter.level < 1 && winter.thawed && t < 20) { // the snow around the ice is gone too
                 x -= kTile * floorf(x * (1 / kTile) + 0.5f); z -= kTile * floorf(z * (1 / kTile) + 0.5f);
                 float away = sqrtf(x * x + z * z) + (noise(p.x * 3, p.z * 3 + 40) - 0.5f) * 1.5f + (detail - 0.5f) * 0.5f, wide = 1.05f * (1 - winter.level);
-                if (away < wide + 0.5f) c = mix(V{0.05f, 0.055f, 0.05f} * (0.5f + detail), c, clamp01((away - wide) * 2.5f));
+                if (away < wide + 0.5f) c = mix(V{0.05f, 0.055f, 0.05f} * (0.5f + detail), c, clamp01((away - wide) * 2.5f + (1 - s.snow) * 3));
             }
         }
         float sun = fmaxf(dot(n, l.sun), 0) * shine(p, t, shadows, 0);
@@ -562,7 +601,7 @@ struct Tracer {
 #ifdef EMBER
             noteAt(&o, h.local, c);
 #endif
-            if (s.snow > 0 && bark > 0.55f && n.x < -0.2f) c = mix(c, {0.7f, 0.75f, 0.82f}, 0.7f); // blown on one side
+            if (s.snow > 0 && bark > 0.55f && n.x < -0.2f) c = mix(c, {0.7f, 0.75f, 0.82f}, 0.7f MELTS(* s.snow, )); // blown on one side
         } else if (o.kind == Kind::Pine) {
             const Cone& k = o.cones[h.part];
             float out = (k.apex - h.local.y) / (k.apex - k.low); // 1 at the tips
@@ -572,7 +611,7 @@ struct Tracer {
             c = mix(s.pineDark, s.pineLight, bright) * (0.75f + 0.5f * o.tint);
             open = 0.25f + 0.75f * out * (0.4f + 0.6f * h.ridge);
             if (s.snow > 0) {
-                float snow = clamp01((out * 0.6f + h.ridge * 0.5f + needles * 0.9f - 0.98f) * 4);
+                float snow = clamp01((out * 0.6f + h.ridge * 0.5f + needles * 0.9f - 0.98f MELTS(- (1 - s.snow) * 1.6f, )) * 4);
                 if (!h.back) c = mix(c, {0.55f, 0.61f, 0.7f}, snow);
             }
             n = V{n.x, n.y + 0.45f, n.z} * 0.8f;
@@ -582,7 +621,11 @@ struct Tracer {
             if (keep > 0) grain += (noise(h.local.x * 16 + h.local.y * 9, h.local.z * 16 + o.tint * 99) - 0.5f) * keep;
             c = V{0.16f, 0.155f, 0.15f} * (0.5f + grain);
             float moss = clamp01((n.y + grain - 1.05f) * 4);
+#ifdef EMBER
+            c = mix(mix(c, s.moss, moss * (1 - s.snow)), {0.55f, 0.61f, 0.7f}, clamp01((n.y + grain - 0.9f - (1 - s.snow) * 1.6f) * 5));
+#else
             c = s.snow > 0 ? mix(c, {0.55f, 0.61f, 0.7f}, clamp01((n.y + grain - 0.9f) * 5)) : mix(c, s.moss, moss);
+#endif
 #ifdef EMBER
             noteAt(&o, h.local, c);
 #endif
@@ -597,7 +640,7 @@ struct Tracer {
             if (keep > 0) leaves += (noise(h.local.x * 26 + h.local.y * 15 + o.tint * 99, h.local.z * 26 - h.local.y * 19) - 0.5f) * 1.5f * keep;
             leaves = clamp01(leaves);
             c = mix(s.leafA, s.leafB, clamp01(o.tint * 1.6f - 0.4f + (leaves - 0.5f)));
-            if (o.kind == Kind::Bush) c = mix(c, s.pineLight, s.snow > 0 ? 0 : 0.65f);
+            if (o.kind == Kind::Bush) c = mix(c, s.pineLight, MELTS(0.65f * (1 - s.snow), (s.snow > 0 ? 0 : 0.65f)));
             c = c * (0.1f + 1.8f * leaves);
             open = 0.45f + 0.55f * clamp01(0.5f + 0.5f * n.y + (leaves - 0.5f));
             wrap = 0.35f; glow = 0.9f;
@@ -690,7 +733,7 @@ struct Tracer {
         float t;
         skin = kPlain;
         V c = traceForest(x, y, d, id, t, skin), f = flames(eye, d, t);
-        if (f.x > 0.02f) { id = 6; skin = kPlain; c = c * (1 - (forest.season.snow > 0 ? 0.9f : 0.3f) * clamp01(f.x)) + f; }
+        if (f.x > 0.02f) { id = 6; skin = kPlain; c = c * (1 - (0.3f + 0.6f * forest.season.snow) * clamp01(f.x)) + f; }
         return c;
     }
 #else
@@ -721,7 +764,7 @@ struct Tracer {
             u = (face == 1 ? h.local.z : h.local.x) * kSkinScale;
             v = (face == 0 ? h.local.z : h.local.y) * kSkinScale;
         }
-        if (forest.season.snow > 0 && (kind == kSkinNeedles || kind == kSkinLeaves)) level = (level + 150 > kSkinNone) ? kSkinNone : level + 150; // covered
+        if (forest.season.snow > 0 && (kind == kSkinNeedles || kind == kSkinLeaves)) { level += (int)(150 * forest.season.snow); if (level > kSkinNone) level = kSkinNone; } // covered
         skin = skinAt(kind, u, v, level);
         return face;
     }
@@ -773,7 +816,7 @@ struct Tracer {
 #ifdef EMBER
         float size = ground * kPixel * kSkinScale; // the ground is seen at a low angle: longer than wide
 #ifdef EMBER
-        bool fine = forest.season.snow > 0 || ashAway2(p) < 0.3f; // ash is as fine as snow
+        bool fine = forest.season.snow > 0.5f || ashAway2(p) < 0.3f; // ash is as fine as snow
 #else
         bool fine = forest.season.snow > 0;
 #endif
